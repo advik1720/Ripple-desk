@@ -4,25 +4,26 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#000000" />
-  <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="mobile-web-app-capable" content="yes" />
-  <title>Ripple - Desk Companion</title>
-  <link rel="stylesheet" href="style.css" />
+  <title>Ripple - Desk Companion v4</title>
+  <link rel="stylesheet" href="style.css?v=4" />
 </head>
 <body>
   <canvas id="rippleCanvas"></canvas>
 
-  <!-- Camera Video & Motion Grid -->
-  <video id="camVideo" autoplay playsinline muted style="display:none;"></video>
-  <canvas id="motionCanvas" width="64" height="48" style="display:none;"></canvas>
-
-  <!-- Subtle Floating Camera Pill (Only when Camera is ON) -->
-  <div id="camBadge" class="cam-badge hidden">
+  <!-- Subtle top-right camera status pill (visible only when camera is ON) -->
+  <div id="camPill" class="cam-pill hidden">
     <span class="cam-dot"></span>
-    <span id="camBadgeLabel">CAM ON</span>
+    <span id="camPillText">CAM ON</span>
   </div>
 
-  <!-- Portrait Mode Overlay -->
+  <!-- Minimal top-right test trigger chip so you don't even have to guess double-tap -->
+  <button id="quickMenuBtn" class="quick-menu-btn" type="button">⚙ Controls</button>
+
+  <!-- Camera & Motion hidden elements -->
+  <video id="camVideo" autoplay playsinline muted playsinline="true" webkit-playsinline="true" style="display:none;"></video>
+  <canvas id="motionCanvas" width="64" height="48" style="display:none;"></canvas>
+
+  <!-- Portrait Orientation Overlay -->
   <div id="rotateOverlay" class="rotate-overlay">
     <div class="rotate-box">
       <div class="rotate-icon">📱↻</div>
@@ -30,76 +31,66 @@
     </div>
   </div>
 
-  <!-- Invisible Top-Left Double-Tap Zone -->
-  <div id="secretCorner" title="Double tap for settings"></div>
-
-  <!-- Hidden Minimal Glass Settings Modal -->
+  <!-- Settings Modal -->
   <div id="settingsModal" class="settings-modal hidden">
     <div class="settings-card">
       <div class="settings-header">
-        <h2>Ripple Controls (Phase 2)</h2>
-        <button id="closeSettings" class="icon-btn">✕</button>
+        <h2>Ripple Controls (Phase 2 v4)</h2>
+        <button id="closeSettings" class="icon-btn" type="button">✕</button>
       </div>
 
       <div class="settings-section">
-        <label class="section-label">Front Camera Motion Tracking</label>
-        <div class="cam-control-box">
-          <button id="btnToggleCam" class="cam-action-btn">📷 Enable Front Camera</button>
-          <p id="camStatusText" class="sub-hint">Off — Tap above to request camera permission</p>
-          <div class="cam-debug-row">
-            <span>Debug Gaze X / Y:</span>
-            <strong id="gazeDebugVal">0.00 , 0.00</strong>
+        <label class="section-label">1. Front Camera Motion Tracking</label>
+        <div class="cam-box">
+          <button id="btnToggleCam" class="cam-btn" type="button">📷 Start Front Camera</button>
+          <p id="camStatusText" class="cam-status">Status: Off</p>
+          <div class="debug-line">
+            <span>Gaze X / Y:</span>
+            <strong id="gazeDebugText">0.00 , 0.00</strong>
           </div>
-          <div class="cam-debug-row">
-            <span>Motion Score:</span>
-            <strong id="motionScoreVal">0</strong>
+          <div class="debug-line">
+            <span>Motion Pixels:</span>
+            <strong id="motionDebugText">0</strong>
           </div>
         </div>
       </div>
 
       <div class="settings-section">
-        <label class="section-label">Expressions & Activity Mimicry</label>
+        <label class="section-label">2. Test Side Gaze & Eye Size</label>
         <div class="btn-grid">
-          <button class="pill-btn" data-expr="normal">Normal</button>
-          <button class="pill-btn accent" data-expr="excited">Excited ✨</button>
-          <button class="pill-btn" data-expr="happy">Happy</button>
-          <button class="pill-btn accent" data-expr="reading">Reading 📖</button>
-          <button class="pill-btn accent" data-expr="music">Music 🎧</button>
-          <button class="pill-btn" data-expr="curious">Curious ?</button>
-          <button class="pill-btn" data-expr="listening">Listening</button>
-          <button class="pill-btn" data-expr="sleepy">Sleepy</button>
-          <button class="pill-btn" data-expr="angry">Annoyed</button>
+          <button id="btnLookLeft" class="pill-btn" type="button">← Left (Left Eye Big)</button>
+          <button id="btnLookCenter" class="pill-btn" type="button">● Center (Equal)</button>
+          <button id="btnLookRight" class="pill-btn" type="button">Right (Right Eye Big) →</button>
         </div>
       </div>
 
       <div class="settings-section">
-        <label class="section-label">Test Direction & Alerts</label>
+        <label class="section-label">3. Expressions & Mimicry</label>
         <div class="btn-grid">
-          <button id="btnLookLeft" class="pill-btn">← Look Left</button>
-          <button id="btnLookCenter" class="pill-btn">● Center</button>
-          <button id="btnLookRight" class="pill-btn">Look Right →</button>
-          <button id="btnMorphClock" class="pill-btn accent">Morph Clock (5s)</button>
-          <button id="btnTestAlarm" class="pill-btn warn">Test Alarm !</button>
-          <button id="btnTestReminder" class="pill-btn accent">Test Reminder 🔔</button>
+          <button class="pill-btn" data-expr="normal" type="button">Normal</button>
+          <button class="pill-btn accent" data-expr="excited" type="button">Excited ✨</button>
+          <button class="pill-btn" data-expr="happy" type="button">Happy</button>
+          <button class="pill-btn accent" data-expr="reading" type="button">Reading 📖</button>
+          <button class="pill-btn accent" data-expr="music" type="button">Music 🎧</button>
+          <button class="pill-btn" data-expr="sleepy" type="button">Sleepy (5.5m)</button>
         </div>
       </div>
 
-      <div class="settings-section row-between">
-        <span>Auto Clock Morph</span>
-        <input type="checkbox" id="toggleAutoClock" checked />
-      </div>
-
-      <div class="settings-section row-between">
-        <span>Sound Effects (Chirp / Excited)</span>
-        <input type="checkbox" id="toggleSound" checked />
+      <div class="settings-section">
+        <label class="section-label">4. Clock & Alerts</label>
+        <div class="btn-grid">
+          <button id="btnMorphClock" class="pill-btn accent" type="button">Morph Clock</button>
+          <button id="btnTestAlarm" class="pill-btn warn" type="button">Test Alarm !</button>
+          <button id="btnTestReminder" class="pill-btn accent" type="button">Test Reminder 🔔</button>
+        </div>
       </div>
 
       <div class="settings-footer">
-        <button id="btnFullscreen" class="full-btn">Enter Fullscreen & Keep Awake</button>
+        <button id="btnFullscreen" class="full-btn" type="button">Fullscreen & Keep Screen On</button>
       </div>
     </div>
   </div>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>

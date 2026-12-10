@@ -1,8 +1,11 @@
 /**
- * Ripple - Phase 2 (v3 Bulletproof Camera Fallback + True Screen-Side Perspective)
- * - Fixes camera permission & stream startup on Android Chrome/Brave (explicit constraints + fallback + frame polling)
- * - Maps screen-left / screen-right motion & gaze cleanly so looking to the RIGHT side of the screen
- *   enlarges the RIGHT eye and looking to the LEFT side enlarges the LEFT eye
+ * Ripple - Phase 2 v4 (Self-Contained, Cache-Busted, Reliable Camera + Clear Side-Eye Perspective)
+ * - Uses pointerdown/click on canvas for instant touch response (works on all touchscreens)
+ * - Clear directional eye perspective:
+ *   * Touch / Look RIGHT => Right eye becomes noticeably bigger (+26%) & shifts right
+ *   * Touch / Look LEFT  => Left eye becomes noticeably bigger (+26%) & shifts left
+ *   * Center => Both eyes strictly equal (1.00x)
+ * - 5.5 minute (330,000 ms) auto-sleep + Excited greeting on return/motion
  */
 
 const canvas = document.getElementById("rippleCanvas");
@@ -12,12 +15,15 @@ const camVideo = document.getElementById("camVideo");
 const motionCanvas = document.getElementById("motionCanvas");
 const motionCtx = motionCanvas.getContext("2d", { willReadFrequently: true });
 
-const camBadge = document.getElementById("camBadge");
-const camBadgeLabel = document.getElementById("camBadgeLabel");
+const quickMenuBtn = document.getElementById("quickMenuBtn");
+const settingsModal = document.getElementById("settingsModal");
+const closeSettings = document.getElementById("closeSettings");
 const btnToggleCam = document.getElementById("btnToggleCam");
 const camStatusText = document.getElementById("camStatusText");
-const gazeDebugVal = document.getElementById("gazeDebugVal");
-const motionScoreVal = document.getElementById("motionScoreVal");
+const gazeDebugText = document.getElementById("gazeDebugText");
+const motionDebugText = document.getElementById("motionDebugText");
+const camPill = document.getElementById("camPill");
+const camPillText = document.getElementById("camPillText");
 
 const CYAN = "#00E5FF";
 const GLOW_BLUR = 7;
@@ -28,17 +34,15 @@ const state = {
   height: 0,
   dpr: Math.min(window.devicePixelRatio || 1, 2.5),
 
-  // Mode: 'eyes' | 'morphToClock' | 'clock' | 'morphToEyes' | 'alarm' | 'reminder'
-  mode: "eyes",
+  mode: "eyes", // 'eyes' | 'morphToClock' | 'clock' | 'morphToEyes' | 'alarm' | 'reminder'
   morphProgress: 0,
   morphStartTime: 0,
   morphDuration: 1250,
 
-  // Expression: 'normal' | 'excited' | 'happy' | 'reading' | 'music' | 'curious' | 'listening' | 'sleepy' | 'angry'
-  expression: "normal",
+  expression: "normal", // 'normal' | 'excited' | 'happy' | 'reading' | 'music' | 'sleepy'
   expressionTimer: 0,
 
-  // Screen-space Gaze: -1 = Screen Left, 0 = Center, +1 = Screen Right
+  // Gaze: -1 = Left side of screen, 0 = Center, +1 = Right side of screen
   lookX: 0,
   lookY: 0,
   velX: 0,
@@ -47,18 +51,17 @@ const state = {
   targetLookY: 0,
   touchHoldUntil: 0,
 
-  // Smooth Blinking
+  // Blinking
   blinkValue: 0,
   isBlinking: false,
   blinkProgress: 0,
   nextBlinkTime: performance.now() + 4500,
 
-  // Camera Motion Tracking State
+  // Camera tracking
   cameraEnabled: false,
   cameraStream: null,
   prevFrameData: null,
   lastMotionProcessTime: 0,
-  lastMotionScore: 0,
   lastPresenceTime: performance.now(),
   wasAway: false,
   lastExcitedTime: 0,
@@ -66,28 +69,27 @@ const state = {
 
   // Timers
   lastFrameTime: performance.now(),
-  nextGazeTime: performance.now() + 3500,
+  nextGazeTime: performance.now() + 4000,
   nextClockTime: performance.now() + 28000,
   clockHoldTimer: null,
   alertTimeout: null,
 
-  // Settings
   autoClock: true,
   soundEnabled: true
 };
 
 // ==========================================
-// 1. WEB AUDIO SYNTHESIZER
+// 1. AUDIO SYNTHESIZER
 // ==========================================
 let audioCtx = null;
 
 function initAudio() {
   if (!audioCtx) {
-    const AudioContext = window.AudioContext || window.webkitAudioContext;
-    if (AudioContext) audioCtx = new AudioContext();
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) audioCtx = new AC();
   }
   if (audioCtx && audioCtx.state === "suspended") {
-    audioCtx.resume();
+    audioCtx.resume().catch(() => {});
   }
 }
 
@@ -97,35 +99,33 @@ function playSound(type) {
   if (!audioCtx) return;
 
   const now = audioCtx.currentTime;
-
   if (type === "chirp") {
     const osc = audioCtx.createOscillator();
     const gain = audioCtx.createGain();
     osc.connect(gain);
     gain.connect(audioCtx.destination);
     osc.type = "sine";
-    osc.frequency.setValueAtTime(620, now);
-    osc.frequency.exponentialRampToValueAtTime(1180, now + 0.09);
-    osc.frequency.exponentialRampToValueAtTime(880, now + 0.16);
+    osc.frequency.setValueAtTime(640, now);
+    osc.frequency.exponentialRampToValueAtTime(1220, now + 0.09);
+    osc.frequency.exponentialRampToValueAtTime(900, now + 0.16);
     gain.gain.setValueAtTime(0.08, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
     osc.start(now);
     osc.stop(now + 0.18);
   } else if (type === "excited") {
-    const notes = [580, 880, 740, 1280];
-    notes.forEach((freq, idx) => {
+    [600, 900, 760, 1320].forEach((freq, idx) => {
       const o = audioCtx.createOscillator();
       const g = audioCtx.createGain();
       o.connect(g);
       g.connect(audioCtx.destination);
       o.type = "sine";
-      const t0 = now + idx * 0.075;
+      const t0 = now + idx * 0.07;
       o.frequency.setValueAtTime(freq, t0);
-      o.frequency.exponentialRampToValueAtTime(freq * 1.22, t0 + 0.065);
-      g.gain.setValueAtTime(0.075, t0);
-      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.072);
+      o.frequency.exponentialRampToValueAtTime(freq * 1.2, t0 + 0.06);
+      g.gain.setValueAtTime(0.08, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.07);
       o.start(t0);
-      o.stop(t0 + 0.075);
+      o.stop(t0 + 0.072);
     });
   } else if (type === "morph") {
     const osc = audioCtx.createOscillator();
@@ -139,18 +139,6 @@ function playSound(type) {
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
     osc.start(now);
     osc.stop(now + 0.28);
-  } else if (type === "angry") {
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-    osc.type = "sawtooth";
-    osc.frequency.setValueAtTime(240, now);
-    osc.frequency.linearRampToValueAtTime(150, now + 0.22);
-    gain.gain.setValueAtTime(0.07, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-    osc.start(now);
-    osc.stop(now + 0.24);
   } else if (type === "alarm") {
     [0, 0.18, 0.36].forEach((offset, idx) => {
       const o = audioCtx.createOscillator();
@@ -168,93 +156,76 @@ function playSound(type) {
 }
 
 // ==========================================
-// 2. BULLETPROOF FRONT CAMERA MOTION TRACKER
+// 2. FRONT CAMERA MOTION TRACKING
 // ==========================================
-function updateCameraUI(active, statusMsg, badgeText = "CAM ON") {
+function setCamUI(active, msg, pill = "CAM TRACK") {
   state.cameraEnabled = active;
   if (active) {
     btnToggleCam.textContent = "⏹ Stop Front Camera";
     btnToggleCam.classList.add("active");
-    camBadge.classList.remove("hidden");
-    camBadgeLabel.textContent = badgeText;
+    camPill.classList.remove("hidden");
+    camPillText.textContent = pill;
   } else {
-    btnToggleCam.textContent = "📷 Enable Front Camera";
+    btnToggleCam.textContent = "📷 Start Front Camera";
     btnToggleCam.classList.remove("active");
-    camBadge.classList.add("hidden");
+    camPill.classList.add("hidden");
   }
-  if (statusMsg) {
-    camStatusText.textContent = statusMsg;
-  }
+  if (msg) camStatusText.textContent = msg;
 }
 
-async function acquireFrontCameraStream() {
-  // Try specific front camera constraints first, then graceful fallbacks for Android devices
-  const attempts = [
+async function startCamera() {
+  initAudio();
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    setCamUI(false, "Status: Camera API not supported in this browser");
+    return;
+  }
+
+  setCamUI(false, "Status: Requesting camera permission...");
+  const tries = [
     { video: { facingMode: { ideal: "user" }, width: { ideal: 320 }, height: { ideal: 240 } }, audio: false },
     { video: { facingMode: "user" }, audio: false },
     { video: true, audio: false }
   ];
 
+  let stream = null;
   let lastErr = null;
-  for (const constraints of attempts) {
+  for (const c of tries) {
     try {
-      return await navigator.mediaDevices.getUserMedia(constraints);
-    } catch (err) {
-      lastErr = err;
+      stream = await navigator.mediaDevices.getUserMedia(c);
+      if (stream) break;
+    } catch (e) {
+      lastErr = e;
     }
   }
-  throw lastErr || new Error("Unable to access camera");
-}
 
-async function startCameraTracking() {
-  initAudio();
+  if (!stream) {
+    const errText = lastErr ? `${lastErr.name || "Error"}: ${lastErr.message || "Permission denied"}` : "Camera unavailable";
+    setCamUI(false, `Status: ${errText}`);
+    return;
+  }
+
+  state.cameraStream = stream;
+  camVideo.srcObject = stream;
   try {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      updateCameraUI(false, "Camera API not available in this browser.");
-      return;
-    }
+    await camVideo.play();
+  } catch (_) {}
 
-    camStatusText.textContent = "Opening camera permission prompt...";
-    const stream = await acquireFrontCameraStream();
-
-    state.cameraStream = stream;
-    camVideo.srcObject = stream;
-    camVideo.setAttribute("playsinline", "");
-    camVideo.muted = true;
-
-    await new Promise((resolve) => {
-      if (camVideo.readyState >= 2) return resolve();
-      camVideo.onloadedmetadata = () => resolve();
-      setTimeout(resolve, 1200);
-    });
-
-    try {
-      await camVideo.play();
-    } catch (_) {
-      // Autoplay fallback handled by frame polling
-    }
-
-    state.prevFrameData = null;
-    state.lastPresenceTime = performance.now();
-    state.wasAway = false;
-    updateCameraUI(true, "Camera active! Wave hand or move in front.", "CAM TRACK");
-    playSound("chirp");
-  } catch (err) {
-    const errName = err && err.name ? err.name : "CameraError";
-    const errMsg = err && err.message ? err.message : "Permission denied";
-    updateCameraUI(false, `${errName}: ${errMsg}. Check Chrome/Brave site camera permission.`);
-  }
+  state.prevFrameData = null;
+  state.lastPresenceTime = performance.now();
+  state.wasAway = false;
+  setCamUI(true, "Status: Active — Wave hand or move in front of camera", "CAM TRACK");
+  playSound("chirp");
 }
 
-function stopCameraTracking() {
+function stopCamera() {
   if (state.cameraStream) {
-    state.cameraStream.getTracks().forEach((track) => track.stop());
+    state.cameraStream.getTracks().forEach((t) => t.stop());
     state.cameraStream = null;
   }
   camVideo.srcObject = null;
   state.prevFrameData = null;
-  if (motionScoreVal) motionScoreVal.textContent = "0";
-  updateCameraUI(false, "Camera stopped.");
+  motionDebugText.textContent = "0";
+  setCamUI(false, "Status: Stopped");
 }
 
 function processCameraMotion(now) {
@@ -262,7 +233,6 @@ function processCameraMotion(now) {
   if (now - state.lastMotionProcessTime < 85) return;
   state.lastMotionProcessTime = now;
 
-  // Ensure video frame is ready even if readyState lags on some Android webviews
   if (camVideo.videoWidth === 0 || camVideo.videoHeight === 0) return;
 
   const w = motionCanvas.width; // 64
@@ -277,52 +247,49 @@ function processCameraMotion(now) {
 
   let sumX = 0;
   let sumY = 0;
-  let motionWeight = 0;
-  let activePixels = 0;
-  let totalBrightness = 0;
+  let weight = 0;
+  let changedPx = 0;
+  let lumaSum = 0;
 
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const idx = (y * w + x) * 4;
-      const currLuma = (frame[idx] * 2 + frame[idx + 1] * 5 + frame[idx + 2]) >> 3;
-      const prevLuma = (state.prevFrameData[idx] * 2 + state.prevFrameData[idx + 1] * 5 + state.prevFrameData[idx + 2]) >> 3;
-      totalBrightness += currLuma;
+      const cLuma = (frame[idx] * 2 + frame[idx + 1] * 5 + frame[idx + 2]) >> 3;
+      const pLuma = (state.prevFrameData[idx] * 2 + state.prevFrameData[idx + 1] * 5 + state.prevFrameData[idx + 2]) >> 3;
+      lumaSum += cLuma;
 
-      const diff = Math.abs(currLuma - prevLuma);
-      if (diff > 16) {
-        // Front camera is mirrored: moving to screen RIGHT corresponds to lower raw X, so (w - 1 - x) maps to screen RIGHT (+X)
-        const screenX = w - 1 - x;
-        sumX += screenX * diff;
+      const diff = Math.abs(cLuma - pLuma);
+      if (diff > 15) {
+        // Mirror X so moving to screen RIGHT maps to +X
+        const sx = w - 1 - x;
+        sumX += sx * diff;
         sumY += y * diff;
-        motionWeight += diff;
-        activePixels++;
+        weight += diff;
+        changedPx++;
       }
     }
   }
 
   state.prevFrameData.set(frame);
-  if (motionScoreVal) motionScoreVal.textContent = String(activePixels);
+  motionDebugText.textContent = String(changedPx);
 
-  const avgBrightness = totalBrightness / (w * h);
-
-  if (avgBrightness < 10 || now - state.lastPresenceTime > SLEEP_TIMEOUT_MS) {
+  const avgLuma = lumaSum / (w * h);
+  if (avgLuma < 10 || now - state.lastPresenceTime > SLEEP_TIMEOUT_MS) {
     state.wasAway = true;
-    camBadgeLabel.textContent = "CAM SLEEP";
+    camPillText.textContent = "CAM SLEEP";
     if (state.mode === "eyes" && state.expression === "normal") {
       state.expression = "sleepy";
     }
     return;
   }
 
-  camBadgeLabel.textContent = "CAM TRACK";
+  camPillText.textContent = "CAM TRACK";
 
-  // Trigger tracking on noticeable movement (either pixel diff weight or active changed pixels)
-  if (motionWeight > 700 || activePixels > 28) {
-    const centroidX = motionWeight > 0 ? sumX / motionWeight : w / 2;
-    const centroidY = motionWeight > 0 ? sumY / motionWeight : h / 2;
-
-    const normX = ((centroidX / w) - 0.5) * 2.3;
-    const normY = ((centroidY / h) - 0.5) * 1.6;
+  if (weight > 600 || changedPx > 24) {
+    const cx = weight > 0 ? sumX / weight : w / 2;
+    const cy = weight > 0 ? sumY / weight : h / 2;
+    const nx = ((cx / w) - 0.5) * 2.3;
+    const ny = ((cy / h) - 0.5) * 1.6;
 
     if (state.wasAway || state.expression === "sleepy") {
       state.wasAway = false;
@@ -343,8 +310,8 @@ function processCameraMotion(now) {
     state.lastPresenceTime = now;
 
     if (state.touchHoldUntil === 0 && state.mode === "eyes") {
-      state.targetLookX = Math.max(-1, Math.min(1, normX));
-      state.targetLookY = Math.max(-0.85, Math.min(0.85, normY));
+      state.targetLookX = Math.max(-1, Math.min(1, nx));
+      state.targetLookY = Math.max(-0.85, Math.min(0.85, ny));
       state.camTrackingActiveUntil = now + 2200;
       state.nextGazeTime = now + 4000;
     }
@@ -356,7 +323,7 @@ function processCameraMotion(now) {
 }
 
 // ==========================================
-// 3. TRUE UNIVERSAL VIEWPORT CENTERING
+// 3. CANVAS RESIZE & WAKE LOCK
 // ==========================================
 function resizeCanvas() {
   const rect = canvas.getBoundingClientRect();
@@ -383,11 +350,11 @@ async function requestWakeLock() {
     if ("wakeLock" in navigator) {
       wakeLock = await navigator.wakeLock.request("screen");
     }
-  } catch (err) {}
+  } catch (_) {}
 }
 
 // ==========================================
-// 4. SMOOTH MATH & EASING HELPERS
+// 4. MATH & DRAWING HELPERS
 // ==========================================
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -476,7 +443,6 @@ function drawStylishSevenSegment(char, x, y, w, h, alpha = 1, showGhost = true) 
     "8": [1, 1, 1, 1, 1, 1, 1],
     "9": [1, 1, 1, 1, 0, 1, 1]
   };
-
   const active = segMap[char] || [0, 0, 0, 0, 0, 0, 0];
   ctx.save();
 
@@ -523,7 +489,6 @@ function drawStylishSevenSegment(char, x, y, w, h, alpha = 1, showGhost = true) 
       ctx.globalAlpha = alpha;
       ctx.shadowBlur = GLOW_BLUR;
     }
-
     if (isGhost ? !active[0] : active[0]) drawHexH(x, y, w);
     if (isGhost ? !active[1] : active[1]) drawHexV(x + w, y, halfH);
     if (isGhost ? !active[2] : active[2]) drawHexV(x + w, y + halfH, halfH);
@@ -535,7 +500,6 @@ function drawStylishSevenSegment(char, x, y, w, h, alpha = 1, showGhost = true) 
 
   if (showGhost) renderPass(true);
   renderPass(false);
-
   ctx.restore();
 }
 
@@ -584,7 +548,7 @@ function drawCrispAmPm(ampm, x, y, w, h, alpha = 1) {
 }
 
 // ==========================================
-// 5. EXPRESSIONS & TRUE DIRECTIONAL PERSPECTIVE
+// 5. EXPRESSIONS & SIDE PERSPECTIVE RENDERER
 // ==========================================
 function renderEyes(time) {
   const cx = state.width / 2;
@@ -593,19 +557,18 @@ function renderEyes(time) {
   const baseSize = Math.min(state.height * 0.44, state.width * 0.23, 195);
   const baseGap = baseSize * 0.34;
 
-  // Screen-space coordinates:
-  // gx < 0 => looking toward LEFT side of screen => Left Eye is larger
-  // gx > 0 => looking toward RIGHT side of screen => Right Eye is larger
+  // gx < 0 => looking LEFT (screen-left) => Left eye is bigger
+  // gx > 0 => looking RIGHT (screen-right) => Right eye is bigger
   const gx = state.lookX;
   const gy = state.lookY;
 
-  const offsetX = gx * (baseSize * 0.46);
+  const offsetX = gx * (baseSize * 0.48);
   const offsetY = gy * (baseSize * 0.26);
 
-  // Explicit 3D perspective: near eye grows up to +20%, far eye shrinks slightly
-  const leftScaleX = gx < 0 ? 1 + Math.abs(gx) * 0.20 : 1 - gx * 0.14;
-  const rightScaleX = gx > 0 ? 1 + gx * 0.20 : 1 - Math.abs(gx) * 0.14;
-  const verticalScale = 1 - gy * 0.07;
+  // Clear directional perspective: near eye grows up to +26%, far eye shrinks slightly
+  const leftScaleX = gx < 0 ? 1 + Math.abs(gx) * 0.26 : 1 - gx * 0.14;
+  const rightScaleX = gx > 0 ? 1 + gx * 0.26 : 1 - Math.abs(gx) * 0.14;
+  const verticalScale = 1 - gy * 0.08;
 
   const breath = 1 + Math.sin(time * 0.0022) * 0.01;
 
@@ -626,7 +589,6 @@ function renderEyes(time) {
   ctx.shadowColor = CYAN;
   ctx.shadowBlur = GLOW_BLUR;
 
-  // ALARM
   if (state.mode === "alarm") {
     const aw = baseSize * 0.92;
     const ah = baseSize * 1.18;
@@ -655,12 +617,10 @@ function renderEyes(time) {
     ctx.beginPath();
     ctx.arc(rightCenterX, eyesCenterY, aw * 0.68, -Math.PI * 0.25, Math.PI * 0.25);
     ctx.stroke();
-
     ctx.restore();
     return;
   }
 
-  // REMINDER
   if (state.mode === "reminder") {
     const rw = baseSize * 0.95;
     const rh = baseSize * 0.95;
@@ -678,14 +638,12 @@ function renderEyes(time) {
     ctx.beginPath();
     ctx.arc(cx + shakeX, bellY + bellR * 1.3, bellR * 0.32, 0, Math.PI * 2);
     ctx.fill();
-
     ctx.restore();
     return;
   }
 
   const openRatio = Math.max(0.035, 1 - state.blinkValue);
 
-  // EXCITED
   if (state.expression === "excited") {
     const bounce = Math.abs(Math.sin(time * 0.014)) * 14;
     const pulse = 1.08 + Math.sin(time * 0.02) * 0.05;
@@ -708,13 +666,9 @@ function renderEyes(time) {
 
     ctx.fillStyle = CYAN;
     ctx.shadowBlur = GLOW_BLUR;
-    const sp1 = 8 + Math.sin(time * 0.015) * 4;
-    const sp2 = 8 + Math.cos(time * 0.015) * 4;
-    drawSparkleStar(leftCenterX - ew * 0.68, eyesCenterY - eh * 0.42 - bounce * 0.5, sp1);
-    drawSparkleStar(rightCenterX + rw * 0.68, eyesCenterY - rh * 0.38 - bounce * 0.5, sp2);
-  }
-  // READING MIMICRY
-  else if (state.expression === "reading") {
+    drawSparkleStar(leftCenterX - ew * 0.68, eyesCenterY - eh * 0.42 - bounce * 0.5, 8 + Math.sin(time * 0.015) * 4);
+    drawSparkleStar(rightCenterX + rw * 0.68, eyesCenterY - rh * 0.38 - bounce * 0.5, 8 + Math.cos(time * 0.015) * 4);
+  } else if (state.expression === "reading") {
     const scanX = Math.sin(time * 0.004) * (baseSize * 0.16);
     const rw = baseSize * 0.88;
     const rh = baseSize * 0.66 * openRatio;
@@ -749,9 +703,7 @@ function renderEyes(time) {
     ctx.moveTo(cx, bookY);
     ctx.lineTo(cx, bookY + pageH * 0.8);
     ctx.stroke();
-  }
-  // MUSIC PLAYING MIMICRY
-  else if (state.expression === "music") {
+  } else if (state.expression === "music") {
     const bob = Math.sin(time * 0.009) * 7;
     const tilt = Math.sin(time * 0.0045) * 0.06;
 
@@ -800,9 +752,7 @@ function renderEyes(time) {
     ctx.fillText("♫", bandR + 6, -mh * 0.42 - ((noteFloat + 12) % 24) * 0.6);
 
     ctx.restore();
-  }
-  // HAPPY
-  else if (state.expression === "happy") {
+  } else if (state.expression === "happy") {
     ctx.lineWidth = Math.max(10, baseSize * 0.11);
     ctx.lineCap = "round";
     ctx.strokeStyle = CYAN;
@@ -812,84 +762,12 @@ function renderEyes(time) {
       ctx.arc(ex, eyesCenterY + baseSize * 0.12, baseSize * 0.38 * sc, Math.PI * 1.12, Math.PI * 1.88);
       ctx.stroke();
     });
-  }
-  // LISTENING
-  else if (state.expression === "listening") {
-    [leftCenterX, rightCenterX].forEach((ex, i) => {
-      const sc = (i === 0 ? leftScaleX : rightScaleX) * 1.06;
-      const r = baseSize * 0.46 * sc;
-      ctx.beginPath();
-      ctx.arc(ex, eyesCenterY + r * 0.22, r, Math.PI, 0);
-      ctx.closePath();
-      ctx.fill();
-    });
-
-    ctx.strokeStyle = CYAN;
-    ctx.lineCap = "round";
-    ctx.lineWidth = 3.5;
-    [1, 2, 3].forEach((bar) => {
-      const waveH = (12 + Math.sin(time * 0.015 + bar) * 10) * (1 - bar * 0.15);
-      const dist = baseSize * 0.65 + bar * 12;
-      ctx.beginPath();
-      ctx.moveTo(leftCenterX - dist, eyesCenterY - waveH);
-      ctx.lineTo(leftCenterX - dist, eyesCenterY + waveH);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(rightCenterX + dist, eyesCenterY - waveH);
-      ctx.lineTo(rightCenterX + dist, eyesCenterY + waveH);
-      ctx.stroke();
-    });
-  }
-  // CURIOUS
-  else if (state.expression === "curious") {
-    const lw = baseSize * 0.98 * breath;
-    const lh = baseSize * 1.04 * openRatio * breath;
-    const rw = baseSize * 0.86 * breath;
-    const rh = baseSize * 0.82 * openRatio * breath;
-
-    drawSquircleEye(leftCenterX, eyesCenterY + 6, lw, lh, lw * 0.28, 0, -0.06);
-    drawSquircleEye(rightCenterX, eyesCenterY - 4, rw, rh, rw * 0.28, 0, 0.08);
-
-    ctx.font = `bold ${Math.round(baseSize * 0.34)}px sans-serif`;
-    ctx.fillText("?", rightCenterX + rw * 0.58, eyesCenterY - rh * 0.62);
-  }
-  // SLEEPY
-  else if (state.expression === "sleepy") {
+  } else if (state.expression === "sleepy") {
     const w = baseSize * 1.02;
     const h = baseSize * 0.32 * openRatio;
     drawSquircleEye(leftCenterX, eyesCenterY + 10, w * leftScaleX, h, h * 0.35);
     drawSquircleEye(rightCenterX, eyesCenterY + 10, w * rightScaleX, h, h * 0.35);
-  }
-  // ANNOYED / ANGRY
-  else if (state.expression === "angry") {
-    const w = baseSize * 0.98;
-    const h = baseSize * 0.42 * openRatio;
-    drawSquircleEye(leftCenterX, eyesCenterY, w * leftScaleX, h, h * 0.3, 0, 0.14);
-    drawSquircleEye(rightCenterX, eyesCenterY, w * rightScaleX, h, h * 0.3, 0, -0.14);
-
-    ctx.save();
-    ctx.strokeStyle = "#FF5252";
-    ctx.shadowColor = "#FF5252";
-    ctx.shadowBlur = 5;
-    ctx.lineWidth = 3;
-    const ax = rightCenterX + w * 0.42;
-    const ay = eyesCenterY - baseSize * 0.38;
-    ctx.beginPath();
-    ctx.arc(ax - 7, ay - 7, 6, 0, Math.PI * 0.5);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(ax + 7, ay - 7, 6, Math.PI * 0.5, Math.PI);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(ax - 7, ay + 7, 6, -Math.PI * 0.5, 0);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(ax + 7, ay + 7, 6, Math.PI, Math.PI * 1.5);
-    ctx.stroke();
-    ctx.restore();
-  }
-  // NORMAL IDLE WITH DIRECTIONAL PERSPECTIVE
-  else {
+  } else {
     const lw = baseSize * leftScaleX * breath;
     const lh = baseSize * leftScaleX * verticalScale * openRatio * breath;
     const rw = baseSize * rightScaleX * breath;
@@ -903,7 +781,7 @@ function renderEyes(time) {
 }
 
 // ==========================================
-// 6. TRUE-CENTERED DIGITAL CLOCK MORPH
+// 6. DIGITAL CLOCK MORPH
 // ==========================================
 function getFormattedDateTime() {
   const now = new Date();
@@ -955,11 +833,11 @@ function renderMorphingClock(time, rawP) {
   const gazeReturn = 1 - easeInOutCubic(clamp01(rawP / 0.30));
   const curLookX = state.lookX * gazeReturn;
   const curLookY = state.lookY * gazeReturn;
-  const leftScaleX = curLookX < 0 ? 1 + Math.abs(curLookX) * 0.20 : 1 - curLookX * 0.14;
-  const rightScaleX = curLookX > 0 ? 1 + curLookX * 0.20 : 1 - Math.abs(curLookX) * 0.14;
+  const leftScaleX = curLookX < 0 ? 1 + Math.abs(curLookX) * 0.26 : 1 - curLookX * 0.14;
+  const rightScaleX = curLookX > 0 ? 1 + curLookX * 0.26 : 1 - Math.abs(curLookX) * 0.14;
 
-  const eyeLeftX = cx - halfSpan + curLookX * (baseSize * 0.46);
-  const eyeRightX = cx + halfSpan + curLookX * (baseSize * 0.46);
+  const eyeLeftX = cx - halfSpan + curLookX * (baseSize * 0.48);
+  const eyeRightX = cx + halfSpan + curLookX * (baseSize * 0.48);
   const eyeY = cy + curLookY * (baseSize * 0.26);
 
   const digitX = [
@@ -1069,22 +947,7 @@ function renderMorphingClock(time, rawP) {
       const topY = startY + 3;
       const botY = startY + digitH - badgeH;
 
-      if (sideT > 0.05 && sideT < 0.65) {
-        const sp = (sideT - 0.05) / 0.6;
-        ctx.save();
-        ctx.globalAlpha = (1 - sp) * 0.85;
-        for (let i = 0; i < 6; i++) {
-          const ang = (i / 6) * Math.PI * 2;
-          const dist = 6 + sp * 20;
-          ctx.beginPath();
-          ctx.arc(sideX + badgeW + Math.cos(ang) * dist, topY + badgeH / 2 + Math.sin(ang) * dist, 2, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.restore();
-      }
-
       const popScale = lerp(0.75, 1, sideEase);
-
       ctx.save();
       ctx.translate(sideX, topY);
       ctx.scale(popScale, popScale);
@@ -1115,7 +978,6 @@ function renderMorphingClock(time, rawP) {
 
       ctx.font = `600 ${Math.max(12, Math.round(digitW * 0.17))}px "Courier New", monospace`;
       ctx.textAlign = "center";
-      ctx.letterSpacing = "3px";
       ctx.fillText(dateStr, cx, lineY + 21);
       ctx.restore();
     }
@@ -1125,7 +987,7 @@ function renderMorphingClock(time, rawP) {
 }
 
 // ==========================================
-// 7. DELTA-TIME SPRING ANIMATION LOOP
+// 7. ANIMATION LOOP
 // ==========================================
 function triggerClockMorph(durationMs = 5200) {
   if (state.mode !== "eyes") return;
@@ -1142,7 +1004,7 @@ function triggerClockMorph(durationMs = 5200) {
   }, durationMs + state.morphDuration);
 }
 
-function triggerTemporaryExpression(expr, durationMs = 2600) {
+function triggerTemporaryExpression(expr, durationMs = 2400) {
   state.expression = expr;
   state.expressionTimer = performance.now() + durationMs;
 }
@@ -1152,7 +1014,6 @@ function triggerAlert(type, durationMs = 4500) {
   state.morphProgress = 0;
   state.mode = type;
   playSound("alarm");
-
   state.alertTimeout = setTimeout(() => {
     state.mode = "eyes";
     state.expression = "normal";
@@ -1174,7 +1035,6 @@ function updateLoop(time) {
   ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, state.width, state.height);
 
-  // 1. Natural Random Blinking (10-14s interval)
   if (!state.isBlinking && time >= state.nextBlinkTime && state.mode === "eyes") {
     state.isBlinking = true;
     state.blinkProgress = 0;
@@ -1191,7 +1051,6 @@ function updateLoop(time) {
     }
   }
 
-  // 2. Touch Gaze Hold -> Smooth Return to Center
   if (state.touchHoldUntil > 0 && time >= state.touchHoldUntil) {
     state.touchHoldUntil = 0;
     state.targetLookX = 0;
@@ -1199,7 +1058,6 @@ function updateLoop(time) {
     state.nextGazeTime = time + 3500;
   }
 
-  // 3. Idle Curious Gaze Movement
   if (
     state.touchHoldUntil === 0 &&
     state.camTrackingActiveUntil === 0 &&
@@ -1207,19 +1065,18 @@ function updateLoop(time) {
     state.mode === "eyes"
   ) {
     const r = Math.random();
-    if (r < 0.55) {
+    if (r < 0.6) {
       state.targetLookX = 0;
       state.targetLookY = 0;
     } else {
-      state.targetLookX = (Math.random() - 0.5) * 1.75;
-      state.targetLookY = (Math.random() - 0.5) * 0.95;
+      state.targetLookX = (Math.random() - 0.5) * 1.7;
+      state.targetLookY = (Math.random() - 0.5) * 0.9;
     }
-    state.nextGazeTime = time + 3200 + Math.random() * 4000;
+    state.nextGazeTime = time + 3500 + Math.random() * 4000;
   }
 
-  // Overdamped Spring Physics
-  const stiffness = 48;
-  const damping = 13.8;
+  const stiffness = 52;
+  const damping = 14;
   const forceX = (state.targetLookX - state.lookX) * stiffness - state.velX * damping;
   const forceY = (state.targetLookY - state.lookY) * stiffness - state.velY * damping;
   state.velX += forceX * dt;
@@ -1227,46 +1084,31 @@ function updateLoop(time) {
   state.lookX += state.velX * dt;
   state.lookY += state.velY * dt;
 
-  if (
-    state.targetLookX === 0 &&
-    Math.abs(state.lookX) < 0.0005 &&
-    Math.abs(state.velX) < 0.002
-  ) {
+  if (state.targetLookX === 0 && Math.abs(state.lookX) < 0.0005 && Math.abs(state.velX) < 0.002) {
     state.lookX = 0;
     state.velX = 0;
   }
-  if (
-    state.targetLookY === 0 &&
-    Math.abs(state.lookY) < 0.0005 &&
-    Math.abs(state.velY) < 0.002
-  ) {
+  if (state.targetLookY === 0 && Math.abs(state.lookY) < 0.0005 && Math.abs(state.velY) < 0.002) {
     state.lookY = 0;
     state.velY = 0;
   }
 
-  if (gazeDebugVal) {
-    gazeDebugVal.textContent = `${state.lookX.toFixed(2)} , ${state.lookY.toFixed(2)}`;
-  }
+  gazeDebugText.textContent = `${state.lookX.toFixed(2)} , ${state.lookY.toFixed(2)}`;
 
-  // 4. Reset temporary expressions
   if (state.expression !== "normal" && state.expressionTimer > 0 && time >= state.expressionTimer) {
     state.expression = "normal";
     state.expressionTimer = 0;
   }
 
-  // 5. Auto Clock Morph Schedule
   if (state.autoClock && state.mode === "eyes" && time >= state.nextClockTime) {
     triggerClockMorph(5000);
     state.nextClockTime = time + 32000 + Math.random() * 12000;
   }
 
-  // 6. Render Active State
   if (state.mode === "morphToClock") {
     const elapsed = time - state.morphStartTime;
     state.morphProgress = clamp01(elapsed / state.morphDuration);
-    if (state.morphProgress >= 1) {
-      state.mode = "clock";
-    }
+    if (state.morphProgress >= 1) state.mode = "clock";
     renderMorphingClock(time, state.morphProgress);
   } else if (state.mode === "clock") {
     renderMorphingClock(time, 1);
@@ -1288,9 +1130,9 @@ function updateLoop(time) {
 requestAnimationFrame(updateLoop);
 
 // ==========================================
-// 8. INTERACTIONS & HIDDEN SETTINGS UI
+// 8. TOUCH & CONTROLS
 // ==========================================
-canvas.addEventListener("click", (e) => {
+canvas.addEventListener("pointerdown", (e) => {
   initAudio();
   requestWakeLock();
   state.lastPresenceTime = performance.now();
@@ -1314,53 +1156,64 @@ canvas.addEventListener("click", (e) => {
   const normX = (((e.clientX - rect.left) / state.width) - 0.5) * 2;
   const normY = (((e.clientY - rect.top) / state.height) - 0.5) * 2;
 
-  if (Math.abs(normX) < 0.35 && Math.abs(normY) < 0.35) {
+  if (Math.abs(normX) < 0.25 && Math.abs(normY) < 0.25) {
     state.targetLookX = 0;
     state.targetLookY = 0;
     state.touchHoldUntil = 0;
-    state.nextGazeTime = performance.now() + 3500;
-    if (Math.random() < 0.35) {
-      triggerTemporaryExpression("angry", 2200);
-      playSound("angry");
-    } else {
-      triggerTemporaryExpression("excited", 2200);
-      playSound("excited");
-    }
+    triggerTemporaryExpression("excited", 2200);
+    playSound("excited");
   } else {
-    state.targetLookX = Math.max(-1, Math.min(1, normX));
-    state.targetLookY = Math.max(-1, Math.min(1, normY));
-    state.touchHoldUntil = performance.now() + 1800;
+    // Look smoothly toward the tapped side (Left => -X, Right => +X) for 2 seconds
+    state.targetLookX = Math.max(-1, Math.min(1, normX * 1.15));
+    state.targetLookY = Math.max(-0.85, Math.min(0.85, normY));
+    state.touchHoldUntil = performance.now() + 2000;
     state.nextGazeTime = performance.now() + 6000;
-    triggerTemporaryExpression("curious", 1800);
     playSound("chirp");
   }
 });
 
-let lastCornerTap = 0;
-const secretCorner = document.getElementById("secretCorner");
-const settingsModal = document.getElementById("settingsModal");
-
-secretCorner.addEventListener("click", (e) => {
+quickMenuBtn.addEventListener("click", (e) => {
   e.stopPropagation();
-  const now = Date.now();
-  if (now - lastCornerTap < 420) {
-    settingsModal.classList.remove("hidden");
-    lastCornerTap = 0;
-  } else {
-    lastCornerTap = now;
-  }
+  settingsModal.classList.remove("hidden");
 });
 
-document.getElementById("closeSettings").addEventListener("click", () => {
+closeSettings.addEventListener("click", () => {
   settingsModal.classList.add("hidden");
 });
 
 btnToggleCam.addEventListener("click", () => {
-  if (state.cameraEnabled) {
-    stopCameraTracking();
-  } else {
-    startCameraTracking();
-  }
+  if (state.cameraEnabled) stopCamera();
+  else startCamera();
+});
+
+btnLookLeft.addEventListener("click", () => {
+  state.mode = "eyes";
+  state.morphProgress = 0;
+  state.expression = "normal";
+  state.targetLookX = -0.95;
+  state.targetLookY = 0;
+  state.touchHoldUntil = performance.now() + 3500;
+  settingsModal.classList.add("hidden");
+});
+
+btnLookRight.addEventListener("click", () => {
+  state.mode = "eyes";
+  state.morphProgress = 0;
+  state.expression = "normal";
+  state.targetLookX = 0.95;
+  state.targetLookY = 0;
+  state.touchHoldUntil = performance.now() + 3500;
+  settingsModal.classList.add("hidden");
+});
+
+btnLookCenter.addEventListener("click", () => {
+  state.mode = "eyes";
+  state.morphProgress = 0;
+  state.expression = "normal";
+  state.targetLookX = 0;
+  state.targetLookY = 0;
+  state.touchHoldUntil = 0;
+  settingsModal.classList.add("hidden");
 });
 
 document.querySelectorAll("[data-expr]").forEach((btn) => {
@@ -1374,52 +1227,23 @@ document.querySelectorAll("[data-expr]").forEach((btn) => {
   });
 });
 
-document.getElementById("btnMorphClock").addEventListener("click", () => {
+btnMorphClock.addEventListener("click", () => {
   settingsModal.classList.add("hidden");
   state.mode = "eyes";
   triggerClockMorph(5200);
 });
 
-document.getElementById("btnTestAlarm").addEventListener("click", () => {
+btnTestAlarm.addEventListener("click", () => {
   settingsModal.classList.add("hidden");
   triggerAlert("alarm", 5000);
 });
 
-document.getElementById("btnTestReminder").addEventListener("click", () => {
+btnTestReminder.addEventListener("click", () => {
   settingsModal.classList.add("hidden");
   triggerAlert("reminder", 5000);
 });
 
-document.getElementById("btnLookLeft").addEventListener("click", () => {
-  state.targetLookX = -0.9;
-  state.targetLookY = 0;
-  state.touchHoldUntil = performance.now() + 3000;
-  settingsModal.classList.add("hidden");
-});
-
-document.getElementById("btnLookRight").addEventListener("click", () => {
-  state.targetLookX = 0.9;
-  state.targetLookY = 0;
-  state.touchHoldUntil = performance.now() + 3000;
-  settingsModal.classList.add("hidden");
-});
-
-document.getElementById("btnLookCenter").addEventListener("click", () => {
-  state.targetLookX = 0;
-  state.targetLookY = 0;
-  state.touchHoldUntil = 0;
-  settingsModal.classList.add("hidden");
-});
-
-document.getElementById("toggleAutoClock").addEventListener("change", (e) => {
-  state.autoClock = e.target.checked;
-});
-
-document.getElementById("toggleSound").addEventListener("change", (e) => {
-  state.soundEnabled = e.target.checked;
-});
-
-document.getElementById("btnFullscreen").addEventListener("click", async () => {
+btnFullscreen.addEventListener("click", async () => {
   initAudio();
   await requestWakeLock();
   if (!document.fullscreenElement) {

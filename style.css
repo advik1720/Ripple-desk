@@ -24,29 +24,40 @@ html, body {
   width: 100%;
   height: 100%;
   background-color: #000000;
-  touch-action: manipulation;
+  z-index: 1;
 }
 
-/* Subtle Camera Active Indicator */
-.cam-badge {
+.quick-menu-btn {
   position: fixed;
-  top: 12px;
-  right: 14px;
-  z-index: 25;
+  top: 10px;
+  right: 10px;
+  z-index: 20;
+  background: rgba(0, 229, 255, 0.14);
+  border: 1px solid rgba(0, 229, 255, 0.35);
+  color: #80deea;
+  font-size: 11px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.cam-pill {
+  position: fixed;
+  top: 10px;
+  left: 10px;
+  z-index: 20;
   display: flex;
   align-items: center;
   gap: 6px;
+  background: rgba(0, 229, 255, 0.14);
+  border: 1px solid rgba(0, 229, 255, 0.4);
+  color: #00e5ff;
+  font-size: 11px;
   padding: 5px 10px;
   border-radius: 999px;
-  background: rgba(0, 229, 255, 0.1);
-  border: 1px solid rgba(0, 229, 255, 0.28);
-  color: #80deea;
-  font-size: 11px;
-  letter-spacing: 0.6px;
-  pointer-events: none;
 }
 
-.cam-badge.hidden {
+.cam-pill.hidden {
   display: none;
 }
 
@@ -55,10 +66,8 @@ html, body {
   height: 7px;
   border-radius: 50%;
   background: #00e5ff;
-  box-shadow: 0 0 8px #00e5ff;
 }
 
-/* Portrait Mode Overlay */
 .rotate-overlay {
   display: none;
   position: fixed;
@@ -92,156 +101,127 @@ html, body {
 .rotate-box p {
   font-size: 15px;
   color: #80deea;
-  letter-spacing: 0.4px;
 }
 
-/* Invisible Double-Tap Zone in Top-Left Corner */
-#secretCorner {
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 96px;
-  height: 96px;
-  z-index: 30;
-  background: transparent;
-}
-
-/* Frosted Glass Hidden Settings Modal */
 .settings-modal {
   position: fixed;
   inset: 0;
-  z-index: 45;
-  background: rgba(0, 0, 0, 0.75);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  z-index: 40;
+  background: rgba(0, 0, 0, 0.78);
+  backdrop-filter: blur(10px);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
-  transition: opacity 0.22s ease;
+  padding: 14px;
 }
 
 .settings-modal.hidden {
-  opacity: 0;
-  pointer-events: none;
+  display: none;
 }
 
 .settings-card {
   width: 100%;
-  max-width: 490px;
+  max-width: 480px;
   max-height: 90vh;
   overflow-y: auto;
-  background: rgba(12, 22, 28, 0.9);
-  border: 1px solid rgba(0, 229, 255, 0.3);
-  border-radius: 22px;
-  padding: 18px 20px;
-  box-shadow: 0 0 30px rgba(0, 229, 255, 0.15);
+  background: #0b151a;
+  border: 1px solid rgba(0, 229, 255, 0.35);
+  border-radius: 20px;
+  padding: 16px 18px;
 }
 
 .settings-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 14px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid rgba(0, 229, 255, 0.15);
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(0, 229, 255, 0.16);
 }
 
 .settings-header h2 {
-  font-size: 17px;
-  font-weight: 600;
+  font-size: 16px;
   color: #00e5ff;
-  letter-spacing: 0.5px;
 }
 
 .icon-btn {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.1);
   border: none;
   color: #ffffff;
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
-  font-size: 15px;
+  font-size: 14px;
   cursor: pointer;
 }
 
 .settings-section {
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .section-label {
   display: block;
-  font-size: 11.5px;
+  font-size: 11px;
   text-transform: uppercase;
-  letter-spacing: 0.8px;
+  letter-spacing: 0.7px;
   color: #80deea;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
 
-.cam-control-box {
+.cam-box {
   background: rgba(0, 229, 255, 0.06);
   border: 1px solid rgba(0, 229, 255, 0.22);
-  border-radius: 14px;
-  padding: 12px;
+  border-radius: 12px;
+  padding: 10px 12px;
 }
 
-.cam-action-btn {
+.cam-btn {
   width: 100%;
-  padding: 10px 12px;
-  border-radius: 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
   border: 1px solid #00e5ff;
-  background: rgba(0, 229, 255, 0.22);
+  background: rgba(0, 229, 255, 0.25);
   color: #ffffff;
   font-weight: 600;
   font-size: 13px;
   cursor: pointer;
 }
 
-.cam-action-btn.active {
-  background: rgba(255, 82, 82, 0.22);
-  border-color: rgba(255, 82, 82, 0.7);
+.cam-btn.active {
+  background: rgba(255, 82, 82, 0.25);
+  border-color: #ff5252;
   color: #ffcdd2;
 }
 
-.sub-hint {
-  display: block;
+.cam-status {
   font-size: 11.5px;
-  color: #80deea;
-  opacity: 0.85;
+  color: #b2ebf2;
   margin-top: 7px;
   word-break: break-word;
 }
 
-.cam-debug-row {
+.debug-line {
   display: flex;
   justify-content: space-between;
   font-size: 11.5px;
-  color: #b2ebf2;
-  margin-top: 8px;
-  padding-top: 7px;
-  border-top: 1px solid rgba(0, 229, 255, 0.12);
+  color: #80deea;
+  margin-top: 6px;
 }
 
 .btn-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
+  gap: 7px;
 }
 
 .pill-btn {
   background: rgba(0, 229, 255, 0.1);
   border: 1px solid rgba(0, 229, 255, 0.25);
   color: #e0f7fa;
-  padding: 9px 6px;
-  border-radius: 12px;
-  font-size: 12px;
+  padding: 8px 6px;
+  border-radius: 10px;
+  font-size: 11.5px;
   cursor: pointer;
-  transition: transform 0.1s ease, background 0.2s ease;
-}
-
-.pill-btn:active {
-  transform: scale(0.95);
-  background: rgba(0, 229, 255, 0.28);
 }
 
 .pill-btn.accent {
@@ -251,37 +231,23 @@ html, body {
 }
 
 .pill-btn.warn {
-  background: rgba(255, 82, 82, 0.18);
-  border-color: rgba(255, 82, 82, 0.55);
+  background: rgba(255, 82, 82, 0.2);
+  border-color: rgba(255, 82, 82, 0.6);
   color: #ffcdd2;
 }
 
-.row-between {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 13.5px;
-  padding: 6px 2px;
-}
-
-.row-between input[type="checkbox"] {
-  width: 19px;
-  height: 19px;
-  accent-color: #00e5ff;
-}
-
 .settings-footer {
-  margin-top: 10px;
+  margin-top: 8px;
 }
 
 .full-btn {
   width: 100%;
-  padding: 11px;
-  border-radius: 14px;
+  padding: 10px;
+  border-radius: 12px;
   border: none;
   background: #00e5ff;
   color: #000000;
   font-weight: 700;
-  font-size: 13.5px;
+  font-size: 13px;
   cursor: pointer;
 }
