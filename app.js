@@ -1,8 +1,12 @@
 /**
- * Ripple - Phase 2 v6 (Calm Seated Presence + Weighted Centroid Stability)
- * - Fixes jitter/over-movement when sitting directly in front of the camera
- * - Uses motion-weighted centroid & deadzone filtering so subtle micro-movements keep eyes steady near center,
- *   while deliberate left/right/up/down shifts smoothly guide the gaze
+ * Ripple - Phase 3 ("Hey Ripple" Voice + Big Attentive Listening Eyes + Gemini API + Smart Alarms/Reminders + Vision Mimicry)
+ * - Listening Expression: Eyes noticeably enlarge (+18% scale) and perk up attentively with subtle pulse & sound waves
+ *   so it genuinely feels like Ripple is listening closely to you!
+ * - Wake Word ("Hey Ripple"): Continuous Web SpeechRecognition listener + manual "Listen Now" trigger
+ * - Gemini API Brain (gemini-2.5-flash): Answers questions naturally in Hindi/English with talking eye motion & TTS voice
+ * - Voice & Scheduled Alarms/Reminders: Persistent localStorage alarms/reminders with 12-second continuous sound loop
+ *   and voice stop command ("Hey Ripple, stop alarm" / "band karo")
+ * - Smart Vision Activity Mimicry: Uses camera snapshot + Gemini Vision to detect Reading 📖 or Music 🎧
  */
 
 const canvas = document.getElementById("rippleCanvas");
@@ -11,37 +15,52 @@ const ctx = canvas.getContext("2d");
 const camVideo = document.getElementById("camVideo");
 const motionCanvas = document.getElementById("motionCanvas");
 const motionCtx = motionCanvas.getContext("2d", { willReadFrequently: true });
+const visionCanvas = document.getElementById("visionCanvas");
+const visionCtx = visionCanvas.getContext("2d");
 
 const quickMenuBtn = document.getElementById("quickMenuBtn");
 const settingsModal = document.getElementById("settingsModal");
 const closeSettings = document.getElementById("closeSettings");
 const btnToggleCam = document.getElementById("btnToggleCam");
 const camStatusText = document.getElementById("camStatusText");
-const gazeDebugText = document.getElementById("gazeDebugText");
-const squeezeDebugText = document.getElementById("squeezeDebugText");
-const motionDebugText = document.getElementById("motionDebugText");
 const camPill = document.getElementById("camPill");
 const camPillText = document.getElementById("camPillText");
+
+const micPill = document.getElementById("micPill");
+const micPillText = document.getElementById("micPillText");
+const geminiKeyInput = document.getElementById("geminiKeyInput");
+const btnSaveKey = document.getElementById("btnSaveKey");
+const btnToggleMic = document.getElementById("btnToggleMic");
+const btnListenNow = document.getElementById("btnListenNow");
+const voiceStatusText = document.getElementById("voiceStatusText");
+const lastHeardText = document.getElementById("lastHeardText");
+const lastReplyText = document.getElementById("lastReplyText");
+const scheduleList = document.getElementById("scheduleList");
+const toggleAutoVision = document.getElementById("toggleAutoVision");
 
 const CYAN = "#00E5FF";
 const GLOW_BLUR = 7;
 const SLEEP_TIMEOUT_MS = 330000; // 5.5 minutes
 const ALERT_DURATION_MS = 12000; // 12 seconds continuous alert
+const STORAGE_KEY_API = "ripple_gemini_api_key";
+const STORAGE_KEY_SCHEDULES = "ripple_schedules_v1";
 
 const state = {
   width: 0,
   height: 0,
   dpr: Math.min(window.devicePixelRatio || 1, 2.5),
 
+  // Mode: 'eyes' | 'morphToClock' | 'clock' | 'morphToEyes' | 'alarm' | 'reminder'
   mode: "eyes",
   morphProgress: 0,
   morphStartTime: 0,
   morphDuration: 1250,
 
+  // Expression: 'normal' | 'listening' | 'curious' | 'excited' | 'happy' | 'reading' | 'music' | 'sleepy'
   expression: "normal",
   expressionTimer: 0,
 
-  // Smooth Gaze (-1 = Left, 0 = Center, +1 = Right; Y: -1 = Up, +1 = Down)
+  // Smooth Gaze
   lookX: 0,
   lookY: 0,
   velX: 0,
@@ -50,7 +69,7 @@ const state = {
   targetLookY: 0,
   touchHoldUntil: 0,
 
-  // Distance / Proximity Squeeze
+  // Proximity Squeeze
   proximityFactor: 0,
   targetProximityFactor: 0,
 
@@ -60,7 +79,7 @@ const state = {
   blinkProgress: 0,
   nextBlinkTime: performance.now() + 4500,
 
-  // Camera tracking with stability smoothing
+  // Camera tracking
   cameraEnabled: false,
   cameraStream: null,
   prevFrameData: null,
@@ -71,8 +90,19 @@ const state = {
   wasAway: false,
   lastExcitedTime: 0,
   camTrackingActiveUntil: 0,
+  autoVisionEnabled: false,
+  lastVisionCheckTime: 0,
 
-  // Continuous Alert Loop
+  // Voice & AI State
+  geminiApiKey: localStorage.getItem(STORAGE_KEY_API) || "",
+  micEnabled: false,
+  isAwakeListening: false, // True when "Hey Ripple" triggered active command capture
+  awakeUntil: 0,
+  isSpeaking: false,
+  recognition: null,
+
+  // Scheduled Alarms & Reminders
+  schedules: [],
   alertIntervalId: null,
   alertTimeoutId: null,
 
@@ -85,6 +115,10 @@ const state = {
   autoClock: true,
   soundEnabled: true
 };
+
+if (state.geminiApiKey) {
+  geminiKeyInput.value = state.geminiApiKey;
+}
 
 // ==========================================
 // 1. AUDIO SYNTHESIZER & CONTINUOUS ALARM LOOP
@@ -130,15 +164,15 @@ function playSound(type) {
   if (!audioCtx) return;
 
   const now = audioCtx.currentTime;
-  if (type === "chirp") {
+  if (type === "chirp" || type === "listen") {
     const osc = audioCtx.createOscillator();
     const gain = audioCtx.createGain();
     osc.connect(gain);
     gain.connect(audioCtx.destination);
     osc.type = "sine";
-    osc.frequency.setValueAtTime(640, now);
-    osc.frequency.exponentialRampToValueAtTime(1220, now + 0.09);
-    osc.frequency.exponentialRampToValueAtTime(900, now + 0.16);
+    osc.frequency.setValueAtTime(type === "listen" ? 720 : 640, now);
+    osc.frequency.exponentialRampToValueAtTime(type === "listen" ? 1360 : 1220, now + 0.09);
+    osc.frequency.exponentialRampToValueAtTime(980, now + 0.16);
     gain.gain.setValueAtTime(0.08, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
     osc.start(now);
@@ -186,7 +220,7 @@ function stopActiveAlert() {
 }
 window.stopRippleAlert = stopActiveAlert;
 
-function triggerAlert(type, durationMs = ALERT_DURATION_MS) {
+function triggerAlert(type, durationMs = ALERT_DURATION_MS, label = "") {
   stopActiveAlert();
   state.morphProgress = 0;
   state.mode = type;
@@ -202,10 +236,459 @@ function triggerAlert(type, durationMs = ALERT_DURATION_MS) {
     stopActiveAlert();
     state.expression = "normal";
   }, durationMs);
+
+  if (label) {
+    speakText(type === "alarm" ? `Alarm! ${label}` : `Reminder! ${label}`);
+  }
 }
 
 // ==========================================
-// 2. CALM & STABLE CAMERA MOTION TRACKER
+// 2. ALARMS & REMINDERS SCHEDULER (LOCALSTORAGE)
+// ==========================================
+function loadSchedules() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_SCHEDULES);
+    state.schedules = raw ? JSON.parse(raw) : [];
+  } catch (_) {
+    state.schedules = [];
+  }
+  renderScheduleList();
+}
+
+function saveSchedules() {
+  localStorage.setItem(STORAGE_KEY_SCHEDULES, JSON.stringify(state.schedules));
+  renderScheduleList();
+}
+
+function addScheduleItem(type, triggerTimestamp, label) {
+  state.schedules.push({
+    id: Date.now() + Math.random(),
+    type, // 'alarm' | 'reminder'
+    time: triggerTimestamp,
+    label: label || (type === "alarm" ? "Wake up" : "Task reminder"),
+    triggered: false
+  });
+  saveSchedules();
+}
+
+function renderScheduleList() {
+  if (!scheduleList) return;
+  const upcoming = state.schedules.filter((s) => !s.triggered);
+  if (upcoming.length === 0) {
+    scheduleList.innerHTML = `<li class="empty-item">No active alarms or reminders</li>`;
+    return;
+  }
+  scheduleList.innerHTML = upcoming
+    .map((item) => {
+      const d = new Date(item.time);
+      const tStr = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      const icon = item.type === "alarm" ? "⏰" : "🔔";
+      return `<li>
+        <span>${icon} <strong>${tStr}</strong> — ${item.label}</span>
+        <button class="del-sched-btn" data-del-id="${item.id}" type="button">✕</button>
+      </li>`;
+    })
+    .join("");
+
+  scheduleList.querySelectorAll("[data-del-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = Number(btn.getAttribute("data-del-id"));
+      state.schedules = state.schedules.filter((s) => s.id !== id);
+      saveSchedules();
+    });
+  });
+}
+
+function checkDueSchedules() {
+  const now = Date.now();
+  let changed = false;
+  for (const item of state.schedules) {
+    if (!item.triggered && now >= item.time) {
+      item.triggered = true;
+      changed = true;
+      triggerAlert(item.type, ALERT_DURATION_MS, item.label);
+    }
+  }
+  if (changed) {
+    state.schedules = state.schedules.filter((s) => !s.triggered);
+    saveSchedules();
+  }
+}
+
+loadSchedules();
+
+// ==========================================
+// 3. TEXT-TO-SPEECH (WITH TALKING EYE MOTION)
+// ==========================================
+function speakText(text) {
+  if (!text) return;
+  lastReplyText.textContent = text;
+  if (!("speechSynthesis" in window)) return;
+
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    // Detect Hindi Devanagari or Hinglish/English
+    const hasHindi = /[ऀ-ॿ]/.test(text);
+    utter.lang = hasHindi ? "hi-IN" : "en-IN";
+    utter.pitch = 1.22; // Slightly higher cute companion tone
+    utter.rate = 1.03;
+
+    utter.onstart = () => {
+      state.isSpeaking = true;
+      if (state.mode === "eyes") state.expression = "happy";
+    };
+    utter.onend = () => {
+      state.isSpeaking = false;
+      if (state.mode === "eyes" && state.expression === "happy") {
+        state.expression = "normal";
+      }
+    };
+    utter.onerror = () => {
+      state.isSpeaking = false;
+    };
+
+    window.speechSynthesis.speak(utter);
+  } catch (_) {
+    state.isSpeaking = false;
+  }
+}
+
+// ==========================================
+// 4. GEMINI API BRAIN & VISION ACTIVITY MIMICRY
+// ==========================================
+function captureCameraBase64() {
+  if (!state.cameraEnabled || !state.cameraStream || camVideo.videoWidth === 0) return null;
+  visionCtx.drawImage(camVideo, 0, 0, visionCanvas.width, visionCanvas.height);
+  const dataUrl = visionCanvas.toDataURL("image/jpeg", 0.65);
+  return dataUrl.split(",")[1];
+}
+
+async function detectUserActivityWithVision() {
+  if (!state.geminiApiKey) {
+    speakText("Please save your Gemini API key in controls first.");
+    return;
+  }
+  if (!state.cameraEnabled) {
+    speakText("Please turn on the front camera first so I can see you.");
+    return;
+  }
+
+  const base64Img = captureCameraBase64();
+  if (!base64Img) return;
+
+  state.expression = "curious";
+  try {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(state.geminiApiKey)}`;
+    const body = {
+      contents: [
+        {
+          parts: [
+            {
+              text: "Look at the user in front of the desk camera. Classify their primary activity into ONE word only: READING (if holding/reading a book, notebook, or studying), MUSIC (if wearing headphones/earbuds or vibing to music), or IDLE (anything else). Reply with ONLY that single uppercase word."
+            },
+            {
+              inline_data: {
+                mime_type: "image/jpeg",
+                data: base64Img
+              }
+            }
+          ]
+        }
+      ]
+    };
+
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json();
+    const raw = (data?.candidates?.[0]?.content?.parts?.[0]?.text || "").trim().toUpperCase();
+
+    if (raw.includes("READING")) {
+      state.mode = "eyes";
+      state.expression = "reading";
+      state.expressionTimer = performance.now() + 25000;
+      playSound("chirp");
+      speakText("Padhai chal rahi hai! Main bhi book padhta hoon.");
+    } else if (raw.includes("MUSIC")) {
+      state.mode = "eyes";
+      state.expression = "music";
+      state.expressionTimer = performance.now() + 25000;
+      playSound("excited");
+      speakText("Music vibe! Main bhi headphones laga leta hoon.");
+    } else {
+      state.expression = "normal";
+      speakText("Aap desk par baithe hain, main yahin hoon!");
+    }
+  } catch (err) {
+    state.expression = "normal";
+  }
+}
+
+function parseLocalVoiceCommand(transcript) {
+  const text = transcript.toLowerCase().trim();
+
+  // 1. Stop active alarm / reminder
+  if (
+    text.includes("stop alarm") ||
+    text.includes("stop reminder") ||
+    text.includes("alarm band") ||
+    text.includes("band karo") ||
+    text.includes("chup") ||
+    text.includes("dismiss")
+  ) {
+    stopActiveAlert();
+    playSound("chirp");
+    speakText("Theek hai, band kar diya.");
+    return true;
+  }
+
+  // 2. Show time (morph to clock)
+  if (
+    text.includes("what time") ||
+    text.includes("time kya") ||
+    text.includes("kitne baje") ||
+    text.includes("samay") ||
+    text.includes("clock")
+  ) {
+    triggerClockMorph(5500);
+    const now = new Date();
+    speakText(`Abhi ${now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} hue hain.`);
+    return true;
+  }
+
+  // 3. Check activity mimicry
+  if (
+    text.includes("kya kar raha") ||
+    text.includes("dekho") ||
+    text.includes("what am i doing") ||
+    text.includes("watch me")
+  ) {
+    detectUserActivityWithVision();
+    return true;
+  }
+
+  // 4. Relative Alarm / Reminder ("in X minutes")
+  const inMinMatch = text.match(/(alarm|remind|reminder).*?(\d+)\s*(minute|minutes|min|मिनट)/i);
+  if (inMinMatch) {
+    const isAlarm = inMinMatch[1].toLowerCase().includes("alarm");
+    const mins = parseInt(inMinMatch[2], 10);
+    if (mins > 0 && mins <= 720) {
+      const targetTs = Date.now() + mins * 60000;
+      addScheduleItem(isAlarm ? "alarm" : "reminder", targetTs, `${mins} min ${isAlarm ? "alarm" : "reminder"}`);
+      playSound("excited");
+      speakText(`${mins} minute baad ke liye ${isAlarm ? "alarm" : "reminder"} set kar diya hai.`);
+      return true;
+    }
+  }
+
+  // 5. Specific clock time Alarm/Reminder ("set alarm for 7:30 am" / "7 baje")
+  const timeMatch = text.match(/(alarm|remind|reminder).*?(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje)?/i);
+  if (timeMatch) {
+    const isAlarm = timeMatch[1].toLowerCase().includes("alarm");
+    let hr = parseInt(timeMatch[2], 10);
+    const min = timeMatch[3] ? parseInt(timeMatch[3], 10) : 0;
+    const meridiem = (timeMatch[4] || "").toLowerCase();
+
+    if (hr >= 1 && hr <= 23 && min >= 0 && min <= 59) {
+      if (meridiem === "pm" && hr < 12) hr += 12;
+      if (meridiem === "am" && hr === 12) hr = 0;
+
+      const target = new Date();
+      target.setHours(hr, min, 0, 0);
+      if (target.getTime() <= Date.now()) {
+        target.setDate(target.getDate() + 1); // Next day if time already passed today
+      }
+      addScheduleItem(isAlarm ? "alarm" : "reminder", target.getTime(), `${hr}:${String(min).padStart(2, "0")}`);
+      playSound("excited");
+      speakText(`${target.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} ka ${isAlarm ? "alarm" : "reminder"} set ho gaya.`);
+      return true;
+    }
+  }
+
+  return false;
+}
+
+async function askGeminiAssistant(userQuery) {
+  if (parseLocalVoiceCommand(userQuery)) return;
+
+  if (!state.geminiApiKey) {
+    state.expression = "curious";
+    state.expressionTimer = performance.now() + 2500;
+    speakText("Pehle Controls mein apni Gemini API key save kijiye Sir.");
+    return;
+  }
+
+  state.expression = "curious";
+  try {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(state.geminiApiKey)}`;
+    const body = {
+      system_instruction: {
+        parts: [
+          {
+            text: "You are Ripple, a cute, expressive desktop AI pet created by Dheeraj Sir. Reply in 1 to 2 short, warm, conversational sentences in the same language the user spoke (Hindi, Hinglish, or English). Never use markdown, emojis, or bullet points because your reply will be spoken aloud via Text-to-Speech."
+          }
+        ]
+      },
+      contents: [{ parts: [{ text: userQuery }] }]
+    };
+
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json();
+    const reply = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+
+    if (reply) {
+      speakText(reply);
+    } else {
+      state.expression = "normal";
+      speakText("Mujhe samajh nahi aaya, ek baar phir boliye.");
+    }
+  } catch (err) {
+    state.expression = "normal";
+    speakText("Network ya API key mein kuch dikkat aa rahi hai.");
+  }
+}
+
+// ==========================================
+// 5. "HEY RIPPLE" WAKE WORD & LISTENING MODE
+// ==========================================
+function activateListeningMode(durationMs = 7000) {
+  initAudio();
+  state.lastPresenceTime = performance.now();
+
+  if (state.mode === "clock") {
+    clearTimeout(state.clockHoldTimer);
+    state.mode = "morphToEyes";
+    state.morphStartTime = performance.now();
+  }
+
+  state.isAwakeListening = true;
+  state.awakeUntil = performance.now() + durationMs;
+  state.expression = "listening";
+  state.expressionTimer = state.awakeUntil;
+  state.targetLookX = 0;
+  state.targetLookY = 0;
+
+  micPill.classList.remove("hidden");
+  micPillText.textContent = "LISTENING...";
+  playSound("listen");
+}
+
+function startVoiceRecognition() {
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRecognition) {
+    voiceStatusText.textContent = "Voice: SpeechRecognition not supported in this browser";
+    return;
+  }
+
+  if (state.recognition) {
+    try {
+      state.recognition.stop();
+    } catch (_) {}
+  }
+
+  const rec = new SpeechRecognition();
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.lang = "en-IN";
+
+  rec.onstart = () => {
+    state.micEnabled = true;
+    btnToggleMic.textContent = '⏹ Stop "Hey Ripple" Mic';
+    btnToggleMic.classList.add("active");
+    micPill.classList.remove("hidden");
+    micPillText.textContent = "HEY RIPPLE";
+    voiceStatusText.textContent = 'Voice: Active — Say "Hey Ripple" to wake me!';
+  };
+
+  rec.onresult = (event) => {
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const res = event.results[i];
+      const transcript = res[0].transcript.trim();
+      if (!transcript) continue;
+
+      lastHeardText.textContent = transcript;
+      const lower = transcript.toLowerCase();
+
+      // Wake word check ("Hey Ripple", "Hi Ripple", "Ripple")
+      const wakeMatch = lower.match(/(?:hey|hi|hello|ok|okay)?\s*ripple[,!\s]*(.*)/i);
+      if (wakeMatch) {
+        const afterWake = (wakeMatch[1] || "").trim();
+        if (!state.isAwakeListening) {
+          activateListeningMode(7500);
+        }
+        // If user spoke command in same breath ("Hey Ripple set alarm for 7 am") and it's final
+        if (res.isFinal && afterWake.length > 2) {
+          state.isAwakeListening = false;
+          micPillText.textContent = "HEY RIPPLE";
+          askGeminiAssistant(afterWake);
+        }
+      } else if (state.isAwakeListening && res.isFinal) {
+        // User already said "Hey Ripple" and now spoke their question/command
+        state.isAwakeListening = false;
+        micPillText.textContent = "HEY RIPPLE";
+        askGeminiAssistant(transcript);
+      } else if (
+        (state.mode === "alarm" || state.mode === "reminder") &&
+        (lower.includes("stop") || lower.includes("band") || lower.includes("dismiss"))
+      ) {
+        // Direct voice stop during active alarm even without saying wake word
+        stopActiveAlert();
+        playSound("chirp");
+      }
+    }
+  };
+
+  rec.onerror = (e) => {
+    if (e.error === "not-allowed") {
+      state.micEnabled = false;
+      voiceStatusText.textContent = "Voice: Microphone permission denied";
+      micPill.classList.add("hidden");
+    }
+  };
+
+  rec.onend = () => {
+    // Auto-restart continuous listening if mic toggle is still ON
+    if (state.micEnabled) {
+      setTimeout(() => {
+        try {
+          rec.start();
+        } catch (_) {}
+      }, 250);
+    }
+  };
+
+  state.recognition = rec;
+  try {
+    rec.start();
+  } catch (err) {
+    voiceStatusText.textContent = "Voice: Could not start microphone";
+  }
+}
+
+function stopVoiceRecognition() {
+  state.micEnabled = false;
+  state.isAwakeListening = false;
+  if (state.recognition) {
+    try {
+      state.recognition.stop();
+    } catch (_) {}
+    state.recognition = null;
+  }
+  btnToggleMic.textContent = '🎙 Start "Hey Ripple" Mic';
+  btnToggleMic.classList.remove("active");
+  micPill.classList.add("hidden");
+  voiceStatusText.textContent = "Voice: Off";
+}
+
+// ==========================================
+// 6. CALM & STABLE CAMERA MOTION TRACKER
 // ==========================================
 function setCamUI(active, msg, pill = "CAM TRACK") {
   state.cameraEnabled = active;
@@ -225,11 +708,11 @@ function setCamUI(active, msg, pill = "CAM TRACK") {
 async function startCamera() {
   initAudio();
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    setCamUI(false, "Status: Camera API not supported in this browser");
+    setCamUI(false, "Camera: API not supported in this browser");
     return;
   }
 
-  setCamUI(false, "Status: Requesting camera permission...");
+  setCamUI(false, "Camera: Requesting permission...");
   const tries = [
     { video: { facingMode: { ideal: "user" }, width: { ideal: 320 }, height: { ideal: 240 } }, audio: false },
     { video: { facingMode: "user" }, audio: false },
@@ -237,19 +720,15 @@ async function startCamera() {
   ];
 
   let stream = null;
-  let lastErr = null;
   for (const c of tries) {
     try {
       stream = await navigator.mediaDevices.getUserMedia(c);
       if (stream) break;
-    } catch (e) {
-      lastErr = e;
-    }
+    } catch (_) {}
   }
 
   if (!stream) {
-    const errText = lastErr ? `${lastErr.name || "Error"}: ${lastErr.message || "Permission denied"}` : "Camera unavailable";
-    setCamUI(false, `Status: ${errText}`);
+    setCamUI(false, "Camera: Permission denied or busy");
     return;
   }
 
@@ -264,7 +743,7 @@ async function startCamera() {
   state.smoothCentroidY = motionCanvas.height / 2;
   state.lastPresenceTime = performance.now();
   state.wasAway = false;
-  setCamUI(true, "Status: Calm tracking active — stays steady when seated in front", "CAM TRACK");
+  setCamUI(true, "Camera: Active (Tracking + Vision ready)", "CAM TRACK");
   playSound("chirp");
 }
 
@@ -276,19 +755,18 @@ function stopCamera() {
   camVideo.srcObject = null;
   state.prevFrameData = null;
   state.targetProximityFactor = 0;
-  motionDebugText.textContent = "0";
-  setCamUI(false, "Status: Stopped");
+  setCamUI(false, "Camera: Off");
 }
 
 function processCameraMotion(now) {
   if (!state.cameraEnabled || !state.cameraStream) return;
-  if (now - state.lastMotionProcessTime < 110) return; // ~9 FPS for calm, low-jitter tracking
+  if (now - state.lastMotionProcessTime < 110) return;
   state.lastMotionProcessTime = now;
 
   if (camVideo.videoWidth === 0 || camVideo.videoHeight === 0) return;
 
-  const w = motionCanvas.width; // 64
-  const h = motionCanvas.height; // 48
+  const w = motionCanvas.width;
+  const h = motionCanvas.height;
   motionCtx.drawImage(camVideo, 0, 0, w, h);
   const frame = motionCtx.getImageData(0, 0, w, h).data;
 
@@ -297,11 +775,7 @@ function processCameraMotion(now) {
     return;
   }
 
-  let sumX = 0;
-  let sumY = 0;
-  let weight = 0;
-  let changedPx = 0;
-  let lumaSum = 0;
+  let sumX = 0, sumY = 0, weight = 0, changedPx = 0, lumaSum = 0;
   let minX = w, maxX = 0, minY = h, maxY = 0;
 
   for (let y = 0; y < h; y++) {
@@ -312,7 +786,6 @@ function processCameraMotion(now) {
       lumaSum += cLuma;
 
       const diff = Math.abs(cLuma - pLuma);
-      // Higher diff threshold (20) filters out sensor noise & light flicker when seated still
       if (diff > 20) {
         const sx = w - 1 - x;
         const wgt = diff - 16;
@@ -329,9 +802,8 @@ function processCameraMotion(now) {
   }
 
   state.prevFrameData.set(frame);
-  motionDebugText.textContent = String(changedPx);
-
   const avgLuma = lumaSum / (w * h);
+
   if (avgLuma < 10 || now - state.lastPresenceTime > SLEEP_TIMEOUT_MS) {
     state.wasAway = true;
     state.targetProximityFactor = 0;
@@ -347,18 +819,14 @@ function processCameraMotion(now) {
   if (weight > 950 && changedPx > 24) {
     const rawCx = sumX / weight;
     const rawCy = sumY / weight;
-
-    // Low-pass filter centroid so small natural body/hand twitches don't bounce eyes around
     state.smoothCentroidX = lerp(state.smoothCentroidX, rawCx, 0.22);
     state.smoothCentroidY = lerp(state.smoothCentroidY, rawCy, 0.22);
 
-    // Center deadzone: if within +/-14% of center, keep gaze calmly centered (0)
     let nx = ((state.smoothCentroidX / w) - 0.5) * 1.9;
     let ny = ((state.smoothCentroidY / h) - 0.5) * 1.85;
     if (Math.abs(nx) < 0.14) nx = 0;
     if (Math.abs(ny) < 0.14) ny = 0;
 
-    // Subtle distance squeeze when moving close to camera
     const spreadW = Math.max(0, (maxX - minX) / w);
     const spreadH = Math.max(0, (maxY - minY) / h);
     const closeness = Math.min(1, Math.max(0, ((spreadW + spreadH) * 0.5 - 0.34) / 0.55));
@@ -382,14 +850,13 @@ function processCameraMotion(now) {
 
     state.lastPresenceTime = now;
 
-    if (state.touchHoldUntil === 0 && state.mode === "eyes") {
+    if (state.touchHoldUntil === 0 && !state.isAwakeListening && state.mode === "eyes") {
       state.targetLookX = Math.max(-0.85, Math.min(0.85, nx));
       state.targetLookY = Math.max(-0.8, Math.min(0.8, ny));
       state.camTrackingActiveUntil = now + 1500;
       state.nextGazeTime = now + 4500;
     }
   } else {
-    // Gently relax centroid back toward center when seated still
     state.smoothCentroidX = lerp(state.smoothCentroidX, w / 2, 0.15);
     state.smoothCentroidY = lerp(state.smoothCentroidY, h / 2, 0.15);
     if (state.camTrackingActiveUntil > 0 && now >= state.camTrackingActiveUntil) {
@@ -399,10 +866,22 @@ function processCameraMotion(now) {
       state.targetProximityFactor = 0;
     }
   }
+
+  // Optional periodic Vision Activity Mimicry (every 2 minutes when enabled)
+  if (
+    state.autoVisionEnabled &&
+    state.geminiApiKey &&
+    state.mode === "eyes" &&
+    !state.isAwakeListening &&
+    now - state.lastVisionCheckTime > 120000
+  ) {
+    state.lastVisionCheckTime = now;
+    detectUserActivityWithVision();
+  }
 }
 
 // ==========================================
-// 3. CANVAS RESIZE & WAKE LOCK
+// 7. CANVAS RESIZE & WAKE LOCK
 // ==========================================
 function resizeCanvas() {
   const rect = canvas.getBoundingClientRect();
@@ -433,7 +912,7 @@ async function requestWakeLock() {
 }
 
 // ==========================================
-// 4. MATH & DRAWING HELPERS
+// 8. MATH & DRAWING HELPERS
 // ==========================================
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -628,7 +1107,7 @@ function drawCrispAmPm(ampm, x, y, w, h, alpha = 1) {
 }
 
 // ==========================================
-// 5. EXPRESSIONS, SIDE PERSPECTIVE & SQUEEZE RENDERER
+// 9. EXPRESSIONS & ATTENTIVE LISTENING EYES
 // ==========================================
 function renderEyes(time) {
   const cx = state.width / 2;
@@ -647,7 +1126,9 @@ function renderEyes(time) {
   const rightScaleX = gx > 0 ? 1 + gx * 0.24 : 1 - Math.abs(gx) * 0.13;
   const verticalScale = 1 - gy * 0.08;
 
-  const breath = 1 + Math.sin(time * 0.0022) * 0.01;
+  // Speaking subtle rhythmic bounce when Ripple talks
+  const talkPulse = state.isSpeaking ? 1 + Math.sin(time * 0.028) * 0.06 : 1;
+  const breath = (1 + Math.sin(time * 0.0022) * 0.01) * talkPulse;
   const squeeze = state.proximityFactor;
 
   let shakeX = 0;
@@ -667,6 +1148,7 @@ function renderEyes(time) {
   ctx.shadowColor = CYAN;
   ctx.shadowBlur = GLOW_BLUR;
 
+  // ALARM
   if (state.mode === "alarm") {
     const aw = baseSize * 0.92;
     const ah = baseSize * 1.18;
@@ -699,6 +1181,7 @@ function renderEyes(time) {
     return;
   }
 
+  // REMINDER
   if (state.mode === "reminder") {
     const rw = baseSize * 0.95;
     const rh = baseSize * 0.95;
@@ -722,7 +1205,55 @@ function renderEyes(time) {
 
   const openRatio = Math.max(0.035, 1 - state.blinkValue);
 
-  if (state.expression === "excited") {
+  // LISTENING ("Hey Ripple" -> Eyes perk up +18% bigger, wide & attentive with soft sound-wave arcs!)
+  if (state.expression === "listening") {
+    const listenGrow = 1.18 + Math.sin(time * 0.01) * 0.025;
+    const lw = baseSize * listenGrow;
+    const lh = baseSize * (listenGrow + 0.04) * openRatio;
+    const rw = baseSize * listenGrow;
+    const rh = baseSize * (listenGrow + 0.04) * openRatio;
+
+    const wideSpan = halfSpan * 1.07;
+    const lX = cx - wideSpan;
+    const rX = cx + wideSpan;
+    const lY = cy - 4;
+
+    drawSquircleEye(lX, lY, lw, lh, lw * 0.32);
+    drawSquircleEye(rX, lY, rw, rh, rw * 0.32);
+
+    // Subtle attentive listening sound arcs on outer sides
+    ctx.strokeStyle = CYAN;
+    ctx.lineCap = "round";
+    ctx.lineWidth = 3;
+    [1, 2].forEach((ring) => {
+      const waveAlpha = 0.35 + 0.45 * Math.sin(time * 0.012 - ring * 0.8);
+      ctx.save();
+      ctx.globalAlpha = Math.max(0.15, waveAlpha);
+      const rad = lw * 0.56 + ring * 13;
+      ctx.beginPath();
+      ctx.arc(lX, lY, rad, Math.PI * 0.82, Math.PI * 1.18);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(rX, lY, rad, -Math.PI * 0.18, Math.PI * 0.18);
+      ctx.stroke();
+      ctx.restore();
+    });
+  }
+  // CURIOUS / THINKING (When querying Gemini API)
+  else if (state.expression === "curious") {
+    const lw = baseSize * 1.02 * breath;
+    const lh = baseSize * 1.08 * openRatio * breath;
+    const rw = baseSize * 0.88 * breath;
+    const rh = baseSize * 0.84 * openRatio * breath;
+
+    drawSquircleEye(leftCenterX, eyesCenterY + 5, lw, lh, lw * 0.28, 0, -0.06);
+    drawSquircleEye(rightCenterX, eyesCenterY - 5, rw, rh, rw * 0.28, 0, 0.08);
+
+    ctx.font = `bold ${Math.round(baseSize * 0.34)}px sans-serif`;
+    ctx.fillText("?", rightCenterX + rw * 0.58, eyesCenterY - rh * 0.62);
+  }
+  // EXCITED
+  else if (state.expression === "excited") {
     const bounce = Math.abs(Math.sin(time * 0.014)) * 14;
     const pulse = 1.08 + Math.sin(time * 0.02) * 0.05;
     const ew = baseSize * pulse * leftScaleX;
@@ -746,7 +1277,9 @@ function renderEyes(time) {
     ctx.shadowBlur = GLOW_BLUR;
     drawSparkleStar(leftCenterX - ew * 0.68, eyesCenterY - eh * 0.42 - bounce * 0.5, 8 + Math.sin(time * 0.015) * 4);
     drawSparkleStar(rightCenterX + rw * 0.68, eyesCenterY - rh * 0.38 - bounce * 0.5, 8 + Math.cos(time * 0.015) * 4);
-  } else if (state.expression === "reading") {
+  }
+  // READING MIMICRY
+  else if (state.expression === "reading") {
     const scanX = Math.sin(time * 0.004) * (baseSize * 0.16);
     const rw = baseSize * 0.88;
     const rh = baseSize * 0.66 * openRatio;
@@ -781,7 +1314,9 @@ function renderEyes(time) {
     ctx.moveTo(cx, bookY);
     ctx.lineTo(cx, bookY + pageH * 0.8);
     ctx.stroke();
-  } else if (state.expression === "music") {
+  }
+  // MUSIC PLAYING MIMICRY
+  else if (state.expression === "music") {
     const bob = Math.sin(time * 0.009) * 7;
     const tilt = Math.sin(time * 0.0045) * 0.06;
 
@@ -830,22 +1365,38 @@ function renderEyes(time) {
     ctx.fillText("♫", bandR + 6, -mh * 0.42 - ((noteFloat + 12) % 24) * 0.6);
 
     ctx.restore();
-  } else if (state.expression === "happy") {
-    ctx.lineWidth = Math.max(10, baseSize * 0.11);
-    ctx.lineCap = "round";
-    ctx.strokeStyle = CYAN;
-    [leftCenterX, rightCenterX].forEach((ex, i) => {
-      const sc = i === 0 ? leftScaleX : rightScaleX;
-      ctx.beginPath();
-      ctx.arc(ex, eyesCenterY + baseSize * 0.12, baseSize * 0.38 * sc, Math.PI * 1.12, Math.PI * 1.88);
-      ctx.stroke();
-    });
-  } else if (state.expression === "sleepy") {
+  }
+  // HAPPY / TALKING
+  else if (state.expression === "happy") {
+    if (state.isSpeaking) {
+      // Rhythmic bouncy eyes when speaking
+      const lw = baseSize * leftScaleX * breath;
+      const lh = baseSize * leftScaleX * openRatio * breath;
+      const rw = baseSize * rightScaleX * breath;
+      const rh = baseSize * rightScaleX * openRatio * breath;
+      drawSquircleEye(leftCenterX, eyesCenterY, lw, lh, lw * 0.3);
+      drawSquircleEye(rightCenterX, eyesCenterY, rw, rh, rw * 0.3);
+    } else {
+      ctx.lineWidth = Math.max(10, baseSize * 0.11);
+      ctx.lineCap = "round";
+      ctx.strokeStyle = CYAN;
+      [leftCenterX, rightCenterX].forEach((ex, i) => {
+        const sc = i === 0 ? leftScaleX : rightScaleX;
+        ctx.beginPath();
+        ctx.arc(ex, eyesCenterY + baseSize * 0.12, baseSize * 0.38 * sc, Math.PI * 1.12, Math.PI * 1.88);
+        ctx.stroke();
+      });
+    }
+  }
+  // SLEEPY
+  else if (state.expression === "sleepy") {
     const w = baseSize * 1.02;
     const h = baseSize * 0.32 * openRatio;
     drawSquircleEye(leftCenterX, eyesCenterY + 10, w * leftScaleX, h, h * 0.35);
     drawSquircleEye(rightCenterX, eyesCenterY + 10, w * rightScaleX, h, h * 0.35);
-  } else {
+  }
+  // NORMAL IDLE
+  else {
     const lw = baseSize * leftScaleX * breath;
     const lh = baseSize * leftScaleX * verticalScale * openRatio * breath;
     const rw = baseSize * rightScaleX * breath;
@@ -859,7 +1410,7 @@ function renderEyes(time) {
 }
 
 // ==========================================
-// 6. DIGITAL CLOCK MORPH
+// 10. DIGITAL CLOCK MORPH
 // ==========================================
 function getFormattedDateTime() {
   const now = new Date();
@@ -1065,7 +1616,7 @@ function renderMorphingClock(time, rawP) {
 }
 
 // ==========================================
-// 7. ANIMATION LOOP
+// 11. ANIMATION LOOP
 // ==========================================
 function triggerClockMorph(durationMs = 5200) {
   if (state.mode !== "eyes") return;
@@ -1092,6 +1643,14 @@ function updateLoop(time) {
   state.lastFrameTime = time;
 
   processCameraMotion(time);
+  checkDueSchedules();
+
+  // Check if active awake-listening window expired
+  if (state.isAwakeListening && time >= state.awakeUntil) {
+    state.isAwakeListening = false;
+    if (state.micEnabled) micPillText.textContent = "HEY RIPPLE";
+    if (state.expression === "listening") state.expression = "normal";
+  }
 
   if (!state.cameraEnabled && state.mode === "eyes" && state.expression === "normal") {
     if (time - state.lastPresenceTime > SLEEP_TIMEOUT_MS) {
@@ -1129,6 +1688,7 @@ function updateLoop(time) {
   if (
     state.touchHoldUntil === 0 &&
     state.camTrackingActiveUntil === 0 &&
+    !state.isAwakeListening &&
     time >= state.nextGazeTime &&
     state.mode === "eyes"
   ) {
@@ -1144,7 +1704,6 @@ function updateLoop(time) {
     state.nextGazeTime = time + 4200 + Math.random() * 4500;
   }
 
-  // Gentle, well-damped spring so eyes don't jitter or overshoot
   const stiffness = 36;
   const damping = 13.5;
   const forceX = (state.targetLookX - state.lookX) * stiffness - state.velX * damping;
@@ -1165,15 +1724,12 @@ function updateLoop(time) {
     state.velY = 0;
   }
 
-  gazeDebugText.textContent = `${state.lookX.toFixed(2)} , ${state.lookY.toFixed(2)}`;
-  squeezeDebugText.textContent = `${(1 - state.proximityFactor * 0.42).toFixed(2)}x`;
-
   if (state.expression !== "normal" && state.expressionTimer > 0 && time >= state.expressionTimer) {
     state.expression = "normal";
     state.expressionTimer = 0;
   }
 
-  if (state.autoClock && state.mode === "eyes" && time >= state.nextClockTime) {
+  if (state.autoClock && state.mode === "eyes" && !state.isAwakeListening && !state.isSpeaking && time >= state.nextClockTime) {
     triggerClockMorph(5000);
     state.nextClockTime = time + 32000 + Math.random() * 12000;
   }
@@ -1203,7 +1759,7 @@ function updateLoop(time) {
 requestAnimationFrame(updateLoop);
 
 // ==========================================
-// 8. TOUCH & CONTROLS
+// 12. INTERACTIONS & CONTROLS WIRING
 // ==========================================
 canvas.addEventListener("pointerdown", (e) => {
   initAudio();
@@ -1252,32 +1808,78 @@ closeSettings.addEventListener("click", () => {
   settingsModal.classList.add("hidden");
 });
 
+btnSaveKey.addEventListener("click", () => {
+  const val = geminiKeyInput.value.trim();
+  state.geminiApiKey = val;
+  localStorage.setItem(STORAGE_KEY_API, val);
+  voiceStatusText.textContent = val ? "Gemini API Key saved!" : "API Key cleared.";
+  playSound("chirp");
+});
+
+btnToggleMic.addEventListener("click", () => {
+  if (state.micEnabled) stopVoiceRecognition();
+  else startVoiceRecognition();
+});
+
+btnListenNow.addEventListener("click", () => {
+  settingsModal.classList.add("hidden");
+  if (!state.micEnabled) startVoiceRecognition();
+  activateListeningMode(7500);
+});
+
+document.getElementById("btnQuickAlarm1m").addEventListener("click", () => {
+  addScheduleItem("alarm", Date.now() + 60000, "1-minute test alarm");
+  playSound("chirp");
+});
+
+document.getElementById("btnQuickRem1m").addEventListener("click", () => {
+  addScheduleItem("reminder", Date.now() + 60000, "1-minute test reminder");
+  playSound("chirp");
+});
+
+document.getElementById("btnStopAlarmNow").addEventListener("click", () => {
+  stopActiveAlert();
+  settingsModal.classList.add("hidden");
+});
+
 btnToggleCam.addEventListener("click", () => {
   if (state.cameraEnabled) stopCamera();
   else startCamera();
 });
 
-btnLookLeft.addEventListener("click", () => {
-  state.mode = "eyes";
-  state.morphProgress = 0;
-  state.expression = "normal";
-  state.targetLookX = -0.95;
-  state.targetLookY = 0;
-  state.touchHoldUntil = performance.now() + 3500;
+document.getElementById("btnCheckActivity").addEventListener("click", () => {
   settingsModal.classList.add("hidden");
+  detectUserActivityWithVision();
 });
 
-btnLookRight.addEventListener("click", () => {
-  state.mode = "eyes";
-  state.morphProgress = 0;
-  state.expression = "normal";
-  state.targetLookX = 0.95;
-  state.targetLookY = 0;
-  state.touchHoldUntil = performance.now() + 3500;
-  settingsModal.classList.add("hidden");
+toggleAutoVision.addEventListener("change", (e) => {
+  state.autoVisionEnabled = e.target.checked;
+  state.lastVisionCheckTime = performance.now();
 });
 
-btnLookCenter.addEventListener("click", () => {
+document.querySelectorAll("[data-expr]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.mode = "eyes";
+    state.morphProgress = 0;
+    state.expression = btn.getAttribute("data-expr");
+    state.expressionTimer = 0;
+    playSound(state.expression === "listening" ? "listen" : "chirp");
+    settingsModal.classList.add("hidden");
+  });
+});
+
+document.getElementById("btnMorphClock").addEventListener("click", () => {
+  settingsModal.classList.add("hidden");
+  state.mode = "eyes";
+  triggerClockMorph(5200);
+});
+
+document.getElementById("btnTestAlarm").addEventListener("click", () => {
+  settingsModal.classList.add("hidden");
+  triggerAlert("alarm", ALERT_DURATION_MS);
+});
+
+document.getElementById("btnLookCenter").addEventListener("click", () => {
   state.mode = "eyes";
   state.morphProgress = 0;
   state.expression = "normal";
@@ -1288,65 +1890,7 @@ btnLookCenter.addEventListener("click", () => {
   settingsModal.classList.add("hidden");
 });
 
-btnLookUp.addEventListener("click", () => {
-  state.mode = "eyes";
-  state.morphProgress = 0;
-  state.expression = "normal";
-  state.targetLookX = 0;
-  state.targetLookY = -0.92;
-  state.touchHoldUntil = performance.now() + 3500;
-  settingsModal.classList.add("hidden");
-});
-
-btnLookDown.addEventListener("click", () => {
-  state.mode = "eyes";
-  state.morphProgress = 0;
-  state.expression = "normal";
-  state.targetLookX = 0;
-  state.targetLookY = 0.92;
-  state.touchHoldUntil = performance.now() + 3500;
-  settingsModal.classList.add("hidden");
-});
-
-btnTestNear.addEventListener("click", () => {
-  state.mode = "eyes";
-  state.morphProgress = 0;
-  state.expression = "normal";
-  state.targetLookX = 0;
-  state.targetLookY = 0;
-  state.targetProximityFactor = 0.32;
-  state.touchHoldUntil = performance.now() + 3500;
-  settingsModal.classList.add("hidden");
-});
-
-document.querySelectorAll("[data-expr]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    state.mode = "eyes";
-    state.morphProgress = 0;
-    state.expression = btn.getAttribute("data-expr");
-    state.expressionTimer = 0;
-    playSound(state.expression === "excited" ? "excited" : "chirp");
-    settingsModal.classList.add("hidden");
-  });
-});
-
-btnMorphClock.addEventListener("click", () => {
-  settingsModal.classList.add("hidden");
-  state.mode = "eyes";
-  triggerClockMorph(5200);
-});
-
-btnTestAlarm.addEventListener("click", () => {
-  settingsModal.classList.add("hidden");
-  triggerAlert("alarm", ALERT_DURATION_MS);
-});
-
-btnTestReminder.addEventListener("click", () => {
-  settingsModal.classList.add("hidden");
-  triggerAlert("reminder", ALERT_DURATION_MS);
-});
-
-btnFullscreen.addEventListener("click", async () => {
+document.getElementById("btnFullscreen").addEventListener("click", async () => {
   initAudio();
   await requestWakeLock();
   if (!document.fullscreenElement) {

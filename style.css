@@ -41,11 +41,16 @@ html, body {
   cursor: pointer;
 }
 
-.cam-pill {
+.top-pills {
   position: fixed;
   top: 10px;
   left: 10px;
   z-index: 20;
+  display: flex;
+  gap: 6px;
+}
+
+.status-pill {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -57,15 +62,24 @@ html, body {
   border-radius: 999px;
 }
 
-.cam-pill.hidden {
+.status-pill.hidden {
   display: none;
 }
 
-.cam-dot {
+.dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: #00e5ff;
+}
+
+.dot.pulse {
+  animation: pulseDot 1.2s infinite ease-in-out;
+}
+
+@keyframes pulseDot {
+  0%, 100% { transform: scale(1); opacity: 0.7; }
+  50% { transform: scale(1.4); opacity: 1; }
 }
 
 .rotate-overlay {
@@ -107,7 +121,7 @@ html, body {
   position: fixed;
   inset: 0;
   z-index: 40;
-  background: rgba(0, 0, 0, 0.78);
+  background: rgba(0, 0, 0, 0.8);
   backdrop-filter: blur(10px);
   display: flex;
   align-items: center;
@@ -121,8 +135,8 @@ html, body {
 
 .settings-card {
   width: 100%;
-  max-width: 480px;
-  max-height: 90vh;
+  max-width: 510px;
+  max-height: 92vh;
   overflow-y: auto;
   background: #0b151a;
   border: 1px solid rgba(0, 229, 255, 0.35);
@@ -175,15 +189,42 @@ html, body {
   padding: 10px 12px;
 }
 
+.api-row {
+  display: flex;
+  gap: 6px;
+}
+
+.text-input {
+  flex: 1;
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(0, 229, 255, 0.35);
+  border-radius: 10px;
+  padding: 8px 10px;
+  color: #ffffff;
+  font-size: 12px;
+  user-select: text;
+}
+
+.small-accent-btn {
+  background: #00e5ff;
+  color: #000000;
+  border: none;
+  border-radius: 10px;
+  padding: 0 14px;
+  font-weight: 700;
+  font-size: 12px;
+  cursor: pointer;
+}
+
 .cam-btn {
   width: 100%;
-  padding: 9px 12px;
+  padding: 9px 10px;
   border-radius: 10px;
   border: 1px solid #00e5ff;
   background: rgba(0, 229, 255, 0.25);
   color: #ffffff;
   font-weight: 600;
-  font-size: 13px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -203,14 +244,29 @@ html, body {
 .debug-line {
   display: flex;
   justify-content: space-between;
-  font-size: 11.5px;
+  gap: 10px;
+  font-size: 11px;
   color: #80deea;
   margin-top: 5px;
+}
+
+.debug-line strong {
+  text-align: right;
+  max-width: 72%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .btn-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
+  gap: 7px;
+}
+
+.btn-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
   gap: 7px;
 }
 
@@ -234,6 +290,50 @@ html, body {
   background: rgba(255, 82, 82, 0.2);
   border-color: rgba(255, 82, 82, 0.6);
   color: #ffcdd2;
+}
+
+.row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+}
+
+.row-between input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: #00e5ff;
+}
+
+.schedule-list {
+  list-style: none;
+  margin-top: 8px;
+  border-top: 1px solid rgba(0, 229, 255, 0.15);
+  padding-top: 6px;
+  font-size: 11.5px;
+}
+
+.schedule-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 2px;
+  color: #e0f7fa;
+}
+
+.schedule-list li.empty-item {
+  color: #80deea;
+  opacity: 0.7;
+}
+
+.del-sched-btn {
+  background: rgba(255, 82, 82, 0.22);
+  border: none;
+  color: #ffcdd2;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  cursor: pointer;
 }
 
 .settings-footer {
