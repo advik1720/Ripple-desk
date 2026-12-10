@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Ripple - Desk Companion</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- Pure Black Canvas -->
+  <canvas id="rippleCanvas"></canvas>
+
+  <!-- Landscape Orientation Hint (Shown only in Portrait) -->
+  <div id="rotateOverlay" class="rotate-overlay">
+    <div class="rotate-box">
+      <div class="rotate-icon">📱↻</div>
+      <p>Ripple को Landscape मोड में घुमाएं</p>
+    </div>
+  </div>
+
+  <!-- Invisible Top-Left Tap Zone for Hidden Settings (Double Tap) -->
+  <div id="secretCorner" title="Double tap for settings"></div>
+
+  <!-- Hidden Minimal Glass Settings Modal -->
+  <div id="settingsModal" class="settings-modal hidden">
+    <div class="settings-card">
+      <div class="settings-header">
+        <h2>Ripple Controls</h2>
+        <button id="closeSettings" class="icon-btn">✕</button>
+      </div>
+
+      <div class="settings-section">
+        <label class="section-label">Test Expressions</label>
+        <div class="btn-grid">
+          <button class="pill-btn" data-expr="normal">Normal</button>
+          <button class="pill-btn" data-expr="happy">Happy</button>
+          <button class="pill-btn" data-expr="curious">Curious ?</button>
+          <button class="pill-btn" data-expr="listening">Listening</button>
+          <button class="pill-btn" data-expr="sleepy">Sleepy</button>
+          <button class="pill-btn" data-expr="angry">Annoyed</button>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <label class="section-label">Test Actions & Alerts</label>
+        <div class="btn-grid">
+          <button id="btnMorphClock" class="pill-btn accent">Morph to Clock (5s)</button>
+          <button id="btnTestAlarm" class="pill-btn warn">Test Alarm !</button>
+          <button id="btnTestReminder" class="pill-btn accent">Test Reminder 🔔</button>
+          <button id="btnLookLeft" class="pill-btn">Look Left</button>
+          <button id="btnLookRight" class="pill-btn">Look Right</button>
+          <button id="btnLookCenter" class="pill-btn">Look Center</button>
+        </div>
+      </div>
+
+      <div class="settings-section row-between">
+        <span>Auto Clock Morph (Every ~35s)</span>
+        <input type="checkbox" id="toggleAutoClock" checked />
+      </div>
+
+      <div class="settings-section row-between">
+        <span>Sound Effects (Chirp / Beep)</span>
+        <input type="checkbox" id="toggleSound" checked />
+      </div>
+
+      <div class="settings-footer">
+        <button id="btnFullscreen" class="full-btn">Enter Fullscreen & Keep Awake</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
