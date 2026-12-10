@@ -4,30 +4,20 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#000000" />
-  <title>Ripple - Desk Companion (English Voice Fixed)</title>
-  <link rel="stylesheet" href="style.css?v=8" />
+  <title>Ripple - Fast Wake Word & Voice</title>
+  <link rel="stylesheet" href="style.css?v=11" />
 </head>
 <body>
   <canvas id="rippleCanvas"></canvas>
 
-  <!-- Subtle Status Pills (Top-Left) -->
-  <div class="top-pills">
-    <div id="camPill" class="status-pill hidden">
-      <span class="dot cyan"></span>
-      <span id="camPillText">CAM</span>
-    </div>
-    <div id="micPill" class="status-pill hidden">
-      <span class="dot pulse"></span>
-      <span id="micPillText">MIC</span>
-    </div>
+  <!-- Subtle Mic Status Pill (Top-Left) -->
+  <div id="micPill" class="status-pill hidden">
+    <span class="dot pulse"></span>
+    <span id="micPillText">MIC</span>
   </div>
 
-  <!-- Minimal top-right test trigger chip -->
+  <!-- Minimal top-right trigger chip -->
   <button id="quickMenuBtn" class="quick-menu-btn" type="button">⚙ Controls</button>
-
-  <!-- Hidden Camera & Motion elements -->
-  <video id="camVideo" autoplay playsinline muted playsinline="true" webkit-playsinline="true" style="display:none;"></video>
-  <canvas id="motionCanvas" width="64" height="48" style="display:none;"></canvas>
 
   <!-- Portrait Orientation Overlay -->
   <div id="rotateOverlay" class="rotate-overlay">
@@ -37,79 +27,48 @@
     </div>
   </div>
 
-  <!-- Settings & Voice/AI Modal -->
+  <!-- Simple Controls Modal -->
   <div id="settingsModal" class="settings-modal hidden">
     <div class="settings-card">
       <div class="settings-header">
-        <h2>Ripple Controls (English Voice & AI)</h2>
+        <h2>Ripple Voice Controls</h2>
         <button id="closeSettings" class="icon-btn" type="button">✕</button>
       </div>
 
-      <!-- 1. Gemini API & Wake-Word Mic -->
       <div class="settings-section">
-        <label class="section-label">1. Gemini API Key & Wake-Word Mic ("Hey Ripple")</label>
+        <label class="section-label">Gemini API Key</label>
+        <div class="api-row">
+          <input type="password" id="geminiKeyInput" class="text-input" placeholder="Paste Gemini API Key (AIza...)" />
+          <button id="btnSaveKey" class="small-accent-btn" type="button">Save</button>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <label class="section-label">Wake Word ("Hey Ripple") & Voice</label>
         <div class="cam-box">
-          <div class="api-row">
-            <input type="password" id="geminiKeyInput" class="text-input" placeholder="Paste Gemini API Key (AIza...)" />
-            <button id="btnSaveKey" class="small-accent-btn" type="button">Save</button>
-          </div>
-          <div class="btn-grid-2" style="margin-top:8px;">
-            <button id="btnToggleMic" class="cam-btn" type="button">🎙 Start "Hey Ripple" Mic</button>
-            <button id="btnListenNow" class="pill-btn accent" type="button">👂 Wake & Listen Now</button>
-          </div>
-          <p id="voiceStatusText" class="cam-status">Mic: Off (Tap Start Mic, then say "Hey Ripple")</p>
+          <button id="btnToggleMic" class="cam-btn" type="button">🎙 Start "Hey Ripple" Mic</button>
+          <p id="voiceStatusText" class="cam-status">Mic: Off — Tap above and say "Hey Ripple ..."</p>
           <div class="debug-line">
-            <span>Mic Heard (Raw):</span>
+            <span>Engine:</span>
+            <strong id="micStateDebug">IDLE</strong>
+          </div>
+          <div class="debug-line">
+            <span>Heard:</span>
             <strong id="lastHeardText">—</strong>
           </div>
           <div class="debug-line">
-            <span>Wake Match:</span>
-            <strong id="wakeDebugText">Waiting...</strong>
-          </div>
-          <div class="debug-line">
-            <span>Ripple Reply:</span>
+            <span>Reply:</span>
             <strong id="lastReplyText">—</strong>
           </div>
         </div>
       </div>
 
-      <!-- 2. Active Alarms & Reminders -->
       <div class="settings-section">
-        <label class="section-label">2. Alarms & Reminders (Voice or Quick Add)</label>
-        <div class="cam-box">
-          <div class="btn-grid">
-            <button id="btnQuickAlarm1m" class="pill-btn accent" type="button">+1 Min Alarm</button>
-            <button id="btnQuickRem1m" class="pill-btn accent" type="button">+1 Min Reminder</button>
-            <button id="btnStopAlarmNow" class="pill-btn warn" type="button">Stop Alert</button>
-          </div>
-          <ul id="scheduleList" class="schedule-list">
-            <li class="empty-item">No active alarms or reminders</li>
-          </ul>
-        </div>
-      </div>
-
-      <!-- 3. Front Camera Eye-Tracking -->
-      <div class="settings-section">
-        <label class="section-label">3. Front Camera Motion Tracking</label>
-        <div class="cam-box">
-          <button id="btnToggleCam" class="cam-btn" type="button">📷 Start Front Camera</button>
-          <p id="camStatusText" class="cam-status">Camera: Off</p>
-        </div>
-      </div>
-
-      <!-- 4. Expressions & Direction Test -->
-      <div class="settings-section">
-        <label class="section-label">4. Test Expressions & Clock</label>
+        <label class="section-label">Quick Eye & Clock Checks</label>
         <div class="btn-grid">
           <button class="pill-btn" data-expr="normal" type="button">Normal</button>
           <button class="pill-btn accent" data-expr="listening" type="button">Listening 👀</button>
-          <button class="pill-btn accent" data-expr="excited" type="button">Excited ✨</button>
-          <button class="pill-btn" data-expr="happy" type="button">Happy</button>
-          <button class="pill-btn" data-expr="curious" type="button">Thinking ?</button>
-          <button class="pill-btn" data-expr="sleepy" type="button">Sleepy</button>
           <button id="btnMorphClock" class="pill-btn accent" type="button">Morph Clock</button>
-          <button id="btnTestAlarm" class="pill-btn warn" type="button">Alarm (12s)</button>
-          <button id="btnLookCenter" class="pill-btn" type="button">● Center</button>
         </div>
       </div>
 
@@ -119,6 +78,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=8"></script>
+  <script src="app.js?v=11"></script>
 </body>
 </html>

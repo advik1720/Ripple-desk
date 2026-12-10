@@ -1,114 +1,75 @@
 /**
- * Ripple - Phase 3 v2 (English-Only Mode + Phonetic Wake-Word Matcher + Removed Check Activity)
- * - Strictly English SpeechRecognition ('en-US') & English TTS ('en-US') for reliable recognition & clear voice
- * - Smart Phonetic & Fuzzy Wake-Word Matcher: recognizes "Hey Ripple" even when Android STT hears
- *   "hey ripple", "hey rebel", "hey triple", "hey nipple", "hey ripper", "hey people", "hey apple",
- *   "hey ripley", "hey cripple", "a ripple", "hi ripple", "ok ripple", or Levenshtein-close words—
- *   while ignoring unrelated background speech so there are NO false triggers!
- * - Removed Vision Activity Check as requested; kept clean Camera Eye-Tracking + Voice + Alarms + Gemini AI
+ * Ripple - Fast Wake Word ("Hey Ripple") + Instant Command Execution & Reply
+ * Focused purely on fast, reliable wake-word detection and voice reply:
+ * 1. Instant Interim Wake Detection: As soon as you say "Hey Ripple" (or phonetically close words),
+ *    eyes enlarge into 'listening' mode IMMEDIATELY with a chirp—zero lag.
+ * 2. One-Shot Command Extraction: When you say "Hey Ripple <command>" (e.g. "Hey Ripple what time is it",
+ *    "Hey Ripple tell me a joke", "Hey Ripple who are you"), it captures the command right away,
+ *    queries Gemini (gemini-2.5-flash), and speaks the reply fast—without waiting 8 seconds!
+ * 3. Silent/Fast Restart: Restarts cleanly on Android without blocking on getUserMedia when mic permission
+ *    is already granted.
  */
 
 const canvas = document.getElementById("rippleCanvas");
 const ctx = canvas.getContext("2d");
 
-const camVideo = document.getElementById("camVideo");
-const motionCanvas = document.getElementById("motionCanvas");
-const motionCtx = motionCanvas.getContext("2d", { willReadFrequently: true });
-
 const quickMenuBtn = document.getElementById("quickMenuBtn");
 const settingsModal = document.getElementById("settingsModal");
 const closeSettings = document.getElementById("closeSettings");
-const btnToggleCam = document.getElementById("btnToggleCam");
-const camStatusText = document.getElementById("camStatusText");
-const camPill = document.getElementById("camPill");
-const camPillText = document.getElementById("camPillText");
-
 const micPill = document.getElementById("micPill");
 const micPillText = document.getElementById("micPillText");
 const geminiKeyInput = document.getElementById("geminiKeyInput");
 const btnSaveKey = document.getElementById("btnSaveKey");
 const btnToggleMic = document.getElementById("btnToggleMic");
-const btnListenNow = document.getElementById("btnListenNow");
 const voiceStatusText = document.getElementById("voiceStatusText");
+const micStateDebug = document.getElementById("micStateDebug");
 const lastHeardText = document.getElementById("lastHeardText");
-const wakeDebugText = document.getElementById("wakeDebugText");
 const lastReplyText = document.getElementById("lastReplyText");
-const scheduleList = document.getElementById("scheduleList");
 
 const CYAN = "#00E5FF";
 const GLOW_BLUR = 7;
-const SLEEP_TIMEOUT_MS = 330000; // 5.5 minutes
-const ALERT_DURATION_MS = 12000; // 12 seconds continuous alert
 const STORAGE_KEY_API = "ripple_gemini_api_key";
-const STORAGE_KEY_SCHEDULES = "ripple_schedules_v1";
 
 const state = {
   width: 0,
   height: 0,
   dpr: Math.min(window.devicePixelRatio || 1, 2.5),
 
-  mode: "eyes", // 'eyes' | 'morphToClock' | 'clock' | 'morphToEyes' | 'alarm' | 'reminder'
+  mode: "eyes", // 'eyes' | 'morphToClock' | 'clock' | 'morphToEyes'
   morphProgress: 0,
   morphStartTime: 0,
-  morphDuration: 1250,
+  morphDuration: 1150,
 
-  expression: "normal", // 'normal' | 'listening' | 'curious' | 'excited' | 'happy' | 'sleepy'
+  expression: "normal", // 'normal' | 'listening' | 'curious' | 'happy'
   expressionTimer: 0,
 
-  // Smooth Gaze
   lookX: 0,
   lookY: 0,
   velX: 0,
   velY: 0,
   targetLookX: 0,
   targetLookY: 0,
-  touchHoldUntil: 0,
 
-  // Proximity Squeeze
-  proximityFactor: 0,
-  targetProximityFactor: 0,
-
-  // Blinking
   blinkValue: 0,
   isBlinking: false,
   blinkProgress: 0,
   nextBlinkTime: performance.now() + 4500,
 
-  // Camera tracking
-  cameraEnabled: false,
-  cameraStream: null,
-  prevFrameData: null,
-  lastMotionProcessTime: 0,
-  smoothCentroidX: 32,
-  smoothCentroidY: 24,
-  lastPresenceTime: performance.now(),
-  wasAway: false,
-  lastExcitedTime: 0,
-  camTrackingActiveUntil: 0,
-
-  // Voice & AI State (Strictly English)
   geminiApiKey: localStorage.getItem(STORAGE_KEY_API) || "",
   micEnabled: false,
   isAwakeListening: false,
   awakeUntil: 0,
   isSpeaking: false,
+  isFetchingAI: false,
   recognition: null,
-  lastProcessedFinal: "",
-  lastProcessedTime: 0,
+  restartTimer: null,
+  lastHandledCommand: "",
+  lastHandledAt: 0,
 
-  // Scheduled Alarms & Reminders
-  schedules: [],
-  alertIntervalId: null,
-  alertTimeoutId: null,
-
-  // Timers
   lastFrameTime: performance.now(),
-  nextGazeTime: performance.now() + 5000,
-  nextClockTime: performance.now() + 28000,
+  nextClockTime: performance.now() + 30000,
   clockHoldTimer: null,
-
-  autoClock: true,
-  soundEnabled: true
+  autoClock: true
 };
 
 if (state.geminiApiKey) {
@@ -116,7 +77,7 @@ if (state.geminiApiKey) {
 }
 
 // ==========================================
-// 1. AUDIO SYNTHESIZER & CONTINUOUS ALARM LOOP
+// 1. FAST AUDIO CHIRP & ENGLISH TTS REPLY
 // ==========================================
 let audioCtx = null;
 
@@ -130,202 +91,43 @@ function initAudio() {
   }
 }
 
-function playSingleAlertBurst(type = "alarm") {
-  if (!state.soundEnabled) return;
+function playChirp(type = "wake") {
   initAudio();
   if (!audioCtx) return;
-
   const now = audioCtx.currentTime;
-  const freqs = type === "alarm" ? [980, 1240, 1480, 1120] : [760, 1020, 880, 1180];
-  freqs.forEach((f, idx) => {
-    const o = audioCtx.createOscillator();
-    const g = audioCtx.createGain();
-    o.connect(g);
-    g.connect(audioCtx.destination);
-    o.type = type === "alarm" ? "square" : "triangle";
-    const t0 = now + idx * 0.14;
-    o.frequency.setValueAtTime(f, t0);
-    o.frequency.exponentialRampToValueAtTime(f * 1.12, t0 + 0.09);
-    g.gain.setValueAtTime(0.07, t0);
-    g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.11);
-    o.start(t0);
-    o.stop(t0 + 0.12);
-  });
-}
-
-function playSound(type) {
-  if (!state.soundEnabled) return;
-  initAudio();
-  if (!audioCtx) return;
-
-  const now = audioCtx.currentTime;
-  if (type === "chirp" || type === "listen") {
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(type === "listen" ? 740 : 640, now);
-    osc.frequency.exponentialRampToValueAtTime(type === "listen" ? 1380 : 1220, now + 0.09);
-    osc.frequency.exponentialRampToValueAtTime(1020, now + 0.16);
-    gain.gain.setValueAtTime(0.085, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
-    osc.start(now);
-    osc.stop(now + 0.18);
-  } else if (type === "excited") {
-    [600, 900, 760, 1320].forEach((freq, idx) => {
-      const o = audioCtx.createOscillator();
-      const g = audioCtx.createGain();
-      o.connect(g);
-      g.connect(audioCtx.destination);
-      o.type = "sine";
-      const t0 = now + idx * 0.07;
-      o.frequency.setValueAtTime(freq, t0);
-      o.frequency.exponentialRampToValueAtTime(freq * 1.2, t0 + 0.06);
-      g.gain.setValueAtTime(0.08, t0);
-      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.07);
-      o.start(t0);
-      o.stop(t0 + 0.072);
-    });
-  } else if (type === "morph") {
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(360, now);
-    osc.frequency.exponentialRampToValueAtTime(820, now + 0.25);
-    gain.gain.setValueAtTime(0.04, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
-    osc.start(now);
-    osc.stop(now + 0.28);
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.type = "sine";
+  if (type === "wake") {
+    osc.frequency.setValueAtTime(760, now);
+    osc.frequency.exponentialRampToValueAtTime(1420, now + 0.075);
+  } else {
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(980, now + 0.12);
   }
+  gain.gain.setValueAtTime(0.08, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+  osc.start(now);
+  osc.stop(now + 0.15);
 }
 
-function stopActiveAlert() {
-  clearInterval(state.alertIntervalId);
-  clearTimeout(state.alertTimeoutId);
-  state.alertIntervalId = null;
-  state.alertTimeoutId = null;
-  if (state.mode === "alarm" || state.mode === "reminder") {
-    state.mode = "eyes";
-    state.expression = "happy";
-    state.expressionTimer = performance.now() + 1800;
-  }
-}
-window.stopRippleAlert = stopActiveAlert;
-
-function triggerAlert(type, durationMs = ALERT_DURATION_MS, label = "") {
-  stopActiveAlert();
-  state.morphProgress = 0;
-  state.mode = type;
-  playSingleAlertBurst(type);
-
-  state.alertIntervalId = setInterval(() => {
-    if (state.mode === "alarm" || state.mode === "reminder") {
-      playSingleAlertBurst(type);
-    }
-  }, 1150);
-
-  state.alertTimeoutId = setTimeout(() => {
-    stopActiveAlert();
-    state.expression = "normal";
-  }, durationMs);
-
-  if (label) {
-    speakText(type === "alarm" ? `Alarm! ${label}` : `Reminder! ${label}`);
-  }
-}
-
-// ==========================================
-// 2. ALARMS & REMINDERS SCHEDULER
-// ==========================================
-function loadSchedules() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY_SCHEDULES);
-    state.schedules = raw ? JSON.parse(raw) : [];
-  } catch (_) {
-    state.schedules = [];
-  }
-  renderScheduleList();
-}
-
-function saveSchedules() {
-  localStorage.setItem(STORAGE_KEY_SCHEDULES, JSON.stringify(state.schedules));
-  renderScheduleList();
-}
-
-function addScheduleItem(type, triggerTimestamp, label) {
-  state.schedules.push({
-    id: Date.now() + Math.random(),
-    type,
-    time: triggerTimestamp,
-    label: label || (type === "alarm" ? "Wake up" : "Reminder"),
-    triggered: false
-  });
-  saveSchedules();
-}
-
-function renderScheduleList() {
-  if (!scheduleList) return;
-  const upcoming = state.schedules.filter((s) => !s.triggered);
-  if (upcoming.length === 0) {
-    scheduleList.innerHTML = `<li class="empty-item">No active alarms or reminders</li>`;
-    return;
-  }
-  scheduleList.innerHTML = upcoming
-    .map((item) => {
-      const d = new Date(item.time);
-      const tStr = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      const icon = item.type === "alarm" ? "⏰" : "🔔";
-      return `<li>
-        <span>${icon} <strong>${tStr}</strong> — ${item.label}</span>
-        <button class="del-sched-btn" data-del-id="${item.id}" type="button">✕</button>
-      </li>`;
-    })
-    .join("");
-
-  scheduleList.querySelectorAll("[data-del-id]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = Number(btn.getAttribute("data-del-id"));
-      state.schedules = state.schedules.filter((s) => s.id !== id);
-      saveSchedules();
-    });
-  });
-}
-
-function checkDueSchedules() {
-  const now = Date.now();
-  let changed = false;
-  for (const item of state.schedules) {
-    if (!item.triggered && now >= item.time) {
-      item.triggered = true;
-      changed = true;
-      triggerAlert(item.type, ALERT_DURATION_MS, item.label);
-    }
-  }
-  if (changed) {
-    state.schedules = state.schedules.filter((s) => !s.triggered);
-    saveSchedules();
-  }
-}
-
-loadSchedules();
-
-// ==========================================
-// 3. ENGLISH-ONLY TEXT-TO-SPEECH (WITH MIC PAUSE SO IT DOESN'T HEAR ITSELF)
-// ==========================================
-function speakText(text) {
+function speakReply(text) {
   if (!text) return;
   lastReplyText.textContent = text;
-  if (!("speechSynthesis" in window)) return;
+  if (!("speechSynthesis" in window)) {
+    state.expression = "happy";
+    state.expressionTimer = performance.now() + 2200;
+    return;
+  }
 
   try {
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
     utter.lang = "en-US";
-    utter.pitch = 1.22; // Cute companion voice
-    utter.rate = 1.04;
+    utter.pitch = 1.2;
+    utter.rate = 1.08; // Crisp, fast response pacing
 
     utter.onstart = () => {
       state.isSpeaking = true;
@@ -333,36 +135,35 @@ function speakText(text) {
     };
     utter.onend = () => {
       state.isSpeaking = false;
-      if (state.mode === "eyes" && state.expression === "happy") {
-        state.expression = "normal";
-      }
+      if (state.mode === "eyes") state.expression = "normal";
     };
     utter.onerror = () => {
       state.isSpeaking = false;
+      if (state.mode === "eyes") state.expression = "normal";
     };
 
     window.speechSynthesis.speak(utter);
   } catch (_) {
     state.isSpeaking = false;
+    if (state.mode === "eyes") state.expression = "normal";
   }
 }
 
 // ==========================================
-// 4. PHONETIC & FUZZY WAKE-WORD DICTIONARY ("HEY RIPPLE")
+// 2. FAST PHONETIC WAKE-WORD MATCHER ("HEY RIPPLE")
 // ==========================================
-// Common misrecognitions by Android Speech-to-Text for "Ripple" / "Hey Ripple"
-const RIPPLE_SOUNDALIKES = new Set([
+const RIPPLE_VARIANTS = new Set([
   "ripple", "ripples", "rippl", "riple", "rippel", "ripal", "ripul", "repal", "repel",
   "rebel", "rebels", "triple", "triples", "nipple", "nipples", "cripple", "cripples",
   "ripper", "ripley", "people", "apple", "purple", "riddle", "riddles", "riffle",
-  "rip", "repo", "reeple", "rippal", "ripel", "ripol", "rapple", "rupple"
+  "rip", "repo", "reeple", "rippal", "ripel", "ripol", "rapple", "rupple", "simple", "dimple"
 ]);
 
-const GREETING_PREFIXES = new Set([
+const WAKE_GREETINGS = new Set([
   "hey", "hi", "hello", "ok", "okay", "yo", "a", "he", "hay", "hoy", "oye", "listen"
 ]);
 
-function levenshtein(a, b) {
+function editDistance(a, b) {
   if (a === b) return 0;
   if (!a.length) return b.length;
   if (!b.length) return a.length;
@@ -378,518 +179,278 @@ function levenshtein(a, b) {
   return dp[a.length][b.length];
 }
 
-function isRippleWord(word) {
-  const clean = word.replace(/[^a-z]/g, "");
+function looksLikeRipple(token) {
+  const clean = token.replace(/[^a-z]/g, "");
   if (clean.length < 3 || clean.length > 9) return false;
-  if (RIPPLE_SOUNDALIKES.has(clean)) return true;
-  // Allow max 2 edit distance against "ripple" ONLY if word starts with r/t/n/p/a/c and ends with l/le/el/al/er
-  if (levenshtein(clean, "ripple") <= 2 && /^[rtnpach]/.test(clean)) {
-    return true;
-  }
-  return false;
+  if (RIPPLE_VARIANTS.has(clean)) return true;
+  return editDistance(clean, "ripple") <= 2 && /^[rtnpachsd]/.test(clean);
 }
 
-/**
- * Checks if transcript contains "Hey Ripple" (or close phonetic match),
- * without triggering on random unrelated sentences!
- */
-function detectWakePhrase(transcript) {
-  const rawWords = transcript.toLowerCase().trim().split(/\s+/);
-  if (rawWords.length === 0) return { matched: false, command: "" };
-
-  for (let i = 0; i < rawWords.length; i++) {
-    const w = rawWords[i].replace(/[^a-z]/g, "");
-    // Case 1: Greeting + Ripple-like word (e.g., "hey rebel", "hi triple", "hey apple", "a ripple")
-    if (GREETING_PREFIXES.has(w) && i + 1 < rawWords.length) {
-      const nextW = rawWords[i + 1].replace(/[^a-z]/g, "");
-      if (isRippleWord(nextW)) {
-        const rest = rawWords.slice(i + 2).join(" ").trim();
-        return { matched: true, matchedText: `${w} ${nextW}`, command: rest };
+function parseWakeAndCommand(transcript) {
+  const words = transcript.toLowerCase().trim().split(/\s+/);
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i].replace(/[^a-z]/g, "");
+    if (WAKE_GREETINGS.has(w) && i + 1 < words.length) {
+      const next = words[i + 1].replace(/[^a-z]/g, "");
+      if (looksLikeRipple(next)) {
+        return { woke: true, command: words.slice(i + 2).join(" ").trim() };
       }
     }
-    // Case 2: Direct call "Ripple ..." or "Ripple" alone (only if it's the first or second word)
-    if (i <= 1 && (w === "ripple" || w === "ripples" || w === "riple" || w === "rippl" || w === "ripal")) {
-      const rest = rawWords.slice(i + 1).join(" ").trim();
-      return { matched: true, matchedText: w, command: rest };
+    if (i <= 1 && looksLikeRipple(w) && w.length >= 4) {
+      return { woke: true, command: words.slice(i + 1).join(" ").trim() };
     }
-    // Case 3: Compound STT merge like "heyripple" or "hiripple"
-    if (w.includes("ripple") || w.includes("riple") || w.includes("rebel") && w.startsWith("hey")) {
-      const rest = rawWords.slice(i + 1).join(" ").trim();
-      return { matched: true, matchedText: w, command: rest };
+    if (w.includes("ripple") || w.includes("riple")) {
+      return { woke: true, command: words.slice(i + 1).join(" ").trim() };
     }
   }
-
-  return { matched: false, command: "" };
+  return { woke: false, command: "" };
 }
 
 // ==========================================
-// 5. LOCAL VOICE COMMANDS & GEMINI ENGLISH BRAIN
+// 3. FAST COMMAND ROUTER & GEMINI RESPONSE
 // ==========================================
-function parseLocalVoiceCommand(transcript) {
-  const text = transcript.toLowerCase().trim();
+async function handleVoiceCommand(rawCommand) {
+  const cmd = rawCommand.trim();
+  if (!cmd) return;
 
-  // 1. Stop active alarm / reminder
-  if (
-    text.includes("stop alarm") ||
-    text.includes("stop reminder") ||
-    text.includes("stop alert") ||
-    text.includes("turn off alarm") ||
-    text.includes("dismiss") ||
-    text === "stop"
-  ) {
-    stopActiveAlert();
-    playSound("chirp");
-    speakText("Okay, alarm stopped.");
-    return true;
+  const now = Date.now();
+  if (cmd.toLowerCase() === state.lastHandledCommand && now - state.lastHandledAt < 1800) {
+    return;
   }
+  state.lastHandledCommand = cmd.toLowerCase();
+  state.lastHandledAt = now;
 
-  // 2. Show time (morph to clock)
-  if (
-    text.includes("what time") ||
-    text.includes("current time") ||
-    text.includes("tell me the time") ||
-    text.includes("show clock") ||
-    text === "time"
-  ) {
-    triggerClockMorph(5500);
-    const now = new Date();
-    speakText(`It is ${now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`);
-    return true;
-  }
+  state.isAwakeListening = false;
+  micPillText.textContent = "HEY RIPPLE";
 
-  // 3. Relative Alarm / Reminder ("set alarm in 5 minutes" / "remind me in 10 minutes")
-  const inMinMatch = text.match(/(alarm|remind|reminder).*?(\d+)\s*(minute|minutes|min)/i);
-  if (inMinMatch) {
-    const isAlarm = inMinMatch[1].toLowerCase().includes("alarm");
-    const mins = parseInt(inMinMatch[2], 10);
-    if (mins > 0 && mins <= 720) {
-      const targetTs = Date.now() + mins * 60000;
-      addScheduleItem(isAlarm ? "alarm" : "reminder", targetTs, `${mins} min ${isAlarm ? "alarm" : "reminder"}`);
-      playSound("excited");
-      speakText(`Got it! ${isAlarm ? "Alarm" : "Reminder"} set for ${mins} minutes from now.`);
-      return true;
-    }
-  }
+  const lower = cmd.toLowerCase();
 
-  // 4. Specific clock time Alarm / Reminder ("set alarm for 7:30 am")
-  const timeMatch = text.match(/(alarm|remind|reminder).*?(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?/i);
-  if (timeMatch) {
-    const isAlarm = timeMatch[1].toLowerCase().includes("alarm");
-    let hr = parseInt(timeMatch[2], 10);
-    const min = timeMatch[3] ? parseInt(timeMatch[3], 10) : 0;
-    const meridiem = (timeMatch[4] || "").replace(/\./g, "").toLowerCase();
-
-    if (hr >= 1 && hr <= 23 && min >= 0 && min <= 59) {
-      if (meridiem === "pm" && hr < 12) hr += 12;
-      if (meridiem === "am" && hr === 12) hr = 0;
-
-      const target = new Date();
-      target.setHours(hr, min, 0, 0);
-      if (target.getTime() <= Date.now()) {
-        target.setDate(target.getDate() + 1);
-      }
-      addScheduleItem(isAlarm ? "alarm" : "reminder", target.getTime(), `${hr}:${String(min).padStart(2, "0")}`);
-      playSound("excited");
-      speakText(`Done! ${isAlarm ? "Alarm" : "Reminder"} set for ${target.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`);
-      return true;
-    }
-  }
-
-  return false;
-}
-
-async function askGeminiAssistant(userQuery) {
-  if (parseLocalVoiceCommand(userQuery)) return;
-
-  if (!state.geminiApiKey) {
-    state.expression = "curious";
-    state.expressionTimer = performance.now() + 2500;
-    speakText("Please save your Gemini API key in Controls first, Sir.");
+  // Instant local time command
+  if (lower.includes("what time") || lower.includes("current time") || lower === "time") {
+    triggerClockMorph(5000);
+    const timeStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    speakReply(`It is ${timeStr}.`);
     return;
   }
 
+  if (!state.geminiApiKey) {
+    state.expression = "curious";
+    state.expressionTimer = performance.now() + 2000;
+    speakReply("Please save your Gemini API key in Controls first.");
+    return;
+  }
+
+  if (state.isFetchingAI) return;
+  state.isFetchingAI = true;
   state.expression = "curious";
+
   try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(state.geminiApiKey)}`;
-    const body = {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(state.geminiApiKey)}`;
+    const payload = {
       system_instruction: {
         parts: [
           {
-            text: "You are Ripple, a cute, expressive desktop AI companion created by Dheeraj Sir. Always reply in natural, warm, concise English (1 to 2 short sentences max). Never use markdown, emojis, or bullet points because your reply is read aloud via Text-to-Speech."
+            text: "You are Ripple, a fast, cute desktop AI companion. Answer in 1 to 2 short, direct English sentences. No emojis, no markdown, no bullet points."
           }
         ]
       },
-      contents: [{ parts: [{ text: userQuery }] }]
+      contents: [{ parts: [{ text: cmd }] }]
     };
 
-    const res = await fetch(url, {
+    const resp = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body)
+      body: JSON.stringify(payload)
     });
-    const data = await res.json();
-    const reply = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+    const json = await resp.json();
+    const reply = json?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
 
     if (reply) {
-      speakText(reply);
+      speakReply(reply);
     } else {
       state.expression = "normal";
-      speakText("Sorry, I did not catch that. Please ask again.");
+      speakReply("Sorry, please say that again.");
     }
-  } catch (err) {
+  } catch (_) {
     state.expression = "normal";
-    speakText("I could not connect to Gemini right now. Please check your internet or API key.");
+    speakReply("Connection issue while reaching Gemini.");
+  } finally {
+    state.isFetchingAI = false;
   }
 }
 
 // ==========================================
-// 6. "HEY RIPPLE" WAKE WORD & LISTENING MODE
+// 4. FAST SPEECH RECOGNITION LOOP
 // ==========================================
-function activateListeningMode(durationMs = 8000, greet = false) {
-  initAudio();
-  state.lastPresenceTime = performance.now();
-
+function enterListeningVisual() {
   if (state.mode === "clock") {
     clearTimeout(state.clockHoldTimer);
     state.mode = "morphToEyes";
     state.morphStartTime = performance.now();
   }
-
   state.isAwakeListening = true;
-  state.awakeUntil = performance.now() + durationMs;
+  state.awakeUntil = performance.now() + 6500;
   state.expression = "listening";
   state.expressionTimer = state.awakeUntil;
   state.targetLookX = 0;
   state.targetLookY = 0;
-
   micPill.classList.remove("hidden");
   micPillText.textContent = "LISTENING...";
-  playSound("listen");
-
-  if (greet) {
-    // Quick friendly verbal acknowledgment when called by name alone
-    speakText("Yes Sir?");
-  }
+  playChirp("wake");
 }
 
-function startVoiceRecognition() {
-  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SpeechRecognition) {
-    voiceStatusText.textContent = "Mic: SpeechRecognition not supported in this browser";
-    return;
-  }
-
-  if (state.recognition) {
+function scheduleRestart(delay = 140) {
+  clearTimeout(state.restartTimer);
+  if (!state.micEnabled) return;
+  state.restartTimer = setTimeout(() => {
+    if (!state.micEnabled) return;
+    if (state.isSpeaking || state.isFetchingAI) {
+      scheduleRestart(300);
+      return;
+    }
     try {
-      state.recognition.stop();
-    } catch (_) {}
-  }
+      if (state.recognition) state.recognition.start();
+    } catch (_) {
+      scheduleRestart(450);
+    }
+  }, delay);
+}
 
-  const rec = new SpeechRecognition();
-  rec.continuous = true;
+function buildSpeechRecognizer() {
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRec) return null;
+
+  const rec = new SpeechRec();
+  rec.continuous = false;
   rec.interimResults = true;
-  rec.maxAlternatives = 3; // Check top 3 phonetic guesses from Android STT!
-  rec.lang = "en-US"; // Pure English mode
+  rec.maxAlternatives = 3;
+  rec.lang = "en-US";
 
   rec.onstart = () => {
-    state.micEnabled = true;
-    btnToggleMic.textContent = '⏹ Stop "Hey Ripple" Mic';
-    btnToggleMic.classList.add("active");
+    micStateDebug.textContent = "LISTENING";
     micPill.classList.remove("hidden");
-    micPillText.textContent = "HEY RIPPLE";
-    voiceStatusText.textContent = 'Mic: Listening in English — Say "Hey Ripple"!';
+    micPillText.textContent = state.isAwakeListening ? "COMMAND..." : "HEY RIPPLE";
   };
 
   rec.onresult = (event) => {
-    // Ignore microphone echo while Ripple itself is speaking
-    if (state.isSpeaking) return;
+    if (state.isSpeaking || state.isFetchingAI) return;
 
+    let fullUtterance = "";
+    let hasFinal = false;
+
+    for (let i = 0; i < event.results.length; i++) {
+      const r = event.results[i];
+      if (r.isFinal) hasFinal = true;
+      if (r[0] && r[0].transcript) {
+        fullUtterance += (fullUtterance ? " " : "") + r[0].transcript.trim();
+      }
+    }
+
+    if (!fullUtterance) return;
+    lastHeardText.textContent = fullUtterance;
+
+    let wakeInfo = { woke: false, command: "" };
     for (let i = event.resultIndex; i < event.results.length; i++) {
-      const res = event.results[i];
-      const primaryTranscript = res[0].transcript.trim();
-      if (!primaryTranscript) continue;
-
-      lastHeardText.textContent = primaryTranscript;
-
-      // Check all alternatives for a phonetic match to "Hey Ripple"
-      let wakeResult = { matched: false, matchedText: "", command: "" };
-      for (let alt = 0; alt < res.length; alt++) {
-        const candidate = res[alt].transcript.trim();
-        const check = detectWakePhrase(candidate);
-        if (check.matched) {
-          wakeResult = check;
+      const r = event.results[i];
+      for (let a = 0; a < r.length; a++) {
+        const altText = (r[a].transcript || "").trim();
+        const check = parseWakeAndCommand(altText);
+        if (check.woke) {
+          wakeInfo = check;
           break;
         }
       }
+      if (wakeInfo.woke) break;
+    }
 
-      if (wakeResult.matched) {
-        wakeDebugText.textContent = `Matched "${wakeResult.matchedText}"`;
-
-        // Wake up immediately even on interim result so eyes enlarge right away!
-        if (!state.isAwakeListening) {
-          const onlyWakeWord = res.isFinal && wakeResult.command.length <= 2;
-          activateListeningMode(8000, onlyWakeWord);
-        }
-
-        // If command was spoken in the same sentence ("Hey Ripple what time is it")
-        if (res.isFinal && wakeResult.command.length > 2) {
-          const now = Date.now();
-          if (primaryTranscript === state.lastProcessedFinal && now - state.lastProcessedTime < 2000) {
-            continue;
-          }
-          state.lastProcessedFinal = primaryTranscript;
-          state.lastProcessedTime = now;
-
-          state.isAwakeListening = false;
-          micPillText.textContent = "HEY RIPPLE";
-          askGeminiAssistant(wakeResult.command);
-        }
-      } else if (state.isAwakeListening && res.isFinal) {
-        // Already awake from "Hey Ripple", now process the follow-up question/command
-        const now = Date.now();
-        if (primaryTranscript === state.lastProcessedFinal && now - state.lastProcessedTime < 2000) {
-          continue;
-        }
-        state.lastProcessedFinal = primaryTranscript;
-        state.lastProcessedTime = now;
-
-        state.isAwakeListening = false;
-        micPillText.textContent = "HEY RIPPLE";
-        askGeminiAssistant(primaryTranscript);
-      } else if (
-        (state.mode === "alarm" || state.mode === "reminder") &&
-        /(stop|dismiss|off|quiet)/i.test(primaryTranscript)
-      ) {
-        stopActiveAlert();
-        playSound("chirp");
+    if (wakeInfo.woke) {
+      if (!state.isAwakeListening) {
+        enterListeningVisual();
       }
+      // Execute immediately as soon as final command words arrive (no extra wait!)
+      if (hasFinal && wakeInfo.command.length > 1) {
+        handleVoiceCommand(wakeInfo.command);
+      } else if (hasFinal && wakeInfo.command.length <= 1) {
+        speakReply("Yes?");
+      }
+    } else if (state.isAwakeListening && hasFinal) {
+      handleVoiceCommand(fullUtterance);
     }
   };
 
   rec.onerror = (e) => {
-    if (e.error === "not-allowed") {
+    const err = e && e.error ? e.error : "error";
+    micStateDebug.textContent = err === "no-speech" ? "LISTENING" : `ERR: ${err}`;
+    if (err === "not-allowed" || err === "service-not-allowed") {
       state.micEnabled = false;
-      voiceStatusText.textContent = "Mic: Permission denied in browser settings";
+      btnToggleMic.textContent = '🎙 Start "Hey Ripple" Mic';
+      btnToggleMic.classList.remove("active");
+      voiceStatusText.textContent = "Mic: Permission denied. Allow mic in browser settings.";
       micPill.classList.add("hidden");
+    } else if (state.micEnabled) {
+      scheduleRestart(300);
     }
   };
 
   rec.onend = () => {
     if (state.micEnabled) {
-      setTimeout(() => {
-        try {
-          rec.start();
-        } catch (_) {}
-      }, 220);
+      scheduleRestart(120);
+    } else {
+      micStateDebug.textContent = "IDLE";
     }
   };
 
-  state.recognition = rec;
-  try {
-    rec.start();
-  } catch (err) {
-    voiceStatusText.textContent = "Mic: Could not start speech recognition";
-  }
+  return rec;
 }
 
-function stopVoiceRecognition() {
+async function startMic() {
+  initAudio();
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRec) {
+    voiceStatusText.textContent = "Mic: SpeechRecognition not supported on this browser.";
+    micStateDebug.textContent = "UNSUPPORTED";
+    return;
+  }
+
+  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+      s.getTracks().forEach((t) => t.stop());
+    } catch (err) {
+      voiceStatusText.textContent = `Mic blocked: ${err && err.name ? err.name : "Permission denied"}`;
+      micStateDebug.textContent = "DENIED";
+      return;
+    }
+  }
+
+  state.micEnabled = true;
+  btnToggleMic.textContent = '⏹ Stop "Hey Ripple" Mic';
+  btnToggleMic.classList.add("active");
+  voiceStatusText.textContent = 'Mic: Active — Say "Hey Ripple" + your question';
+  micPill.classList.remove("hidden");
+  micPillText.textContent = "HEY RIPPLE";
+
+  state.recognition = buildSpeechRecognizer();
+  scheduleRestart(40);
+}
+
+function stopMic() {
   state.micEnabled = false;
   state.isAwakeListening = false;
+  clearTimeout(state.restartTimer);
   if (state.recognition) {
-    try {
-      state.recognition.stop();
-    } catch (_) {}
+    try { state.recognition.abort(); } catch (_) {}
     state.recognition = null;
   }
   btnToggleMic.textContent = '🎙 Start "Hey Ripple" Mic';
   btnToggleMic.classList.remove("active");
   micPill.classList.add("hidden");
+  micStateDebug.textContent = "IDLE";
   voiceStatusText.textContent = "Mic: Off";
 }
 
 // ==========================================
-// 7. CALM & STABLE CAMERA MOTION TRACKER
-// ==========================================
-function setCamUI(active, msg, pill = "CAM TRACK") {
-  state.cameraEnabled = active;
-  if (active) {
-    btnToggleCam.textContent = "⏹ Stop Front Camera";
-    btnToggleCam.classList.add("active");
-    camPill.classList.remove("hidden");
-    camPillText.textContent = pill;
-  } else {
-    btnToggleCam.textContent = "📷 Start Front Camera";
-    btnToggleCam.classList.remove("active");
-    camPill.classList.add("hidden");
-  }
-  if (msg) camStatusText.textContent = msg;
-}
-
-async function startCamera() {
-  initAudio();
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    setCamUI(false, "Camera: API not supported in this browser");
-    return;
-  }
-
-  setCamUI(false, "Camera: Requesting permission...");
-  const tries = [
-    { video: { facingMode: { ideal: "user" }, width: { ideal: 320 }, height: { ideal: 240 } }, audio: false },
-    { video: { facingMode: "user" }, audio: false },
-    { video: true, audio: false }
-  ];
-
-  let stream = null;
-  for (const c of tries) {
-    try {
-      stream = await navigator.mediaDevices.getUserMedia(c);
-      if (stream) break;
-    } catch (_) {}
-  }
-
-  if (!stream) {
-    setCamUI(false, "Camera: Permission denied or busy");
-    return;
-  }
-
-  state.cameraStream = stream;
-  camVideo.srcObject = stream;
-  try {
-    await camVideo.play();
-  } catch (_) {}
-
-  state.prevFrameData = null;
-  state.smoothCentroidX = motionCanvas.width / 2;
-  state.smoothCentroidY = motionCanvas.height / 2;
-  state.lastPresenceTime = performance.now();
-  state.wasAway = false;
-  setCamUI(true, "Camera: Active (Eye-tracking ready)", "CAM TRACK");
-  playSound("chirp");
-}
-
-function stopCamera() {
-  if (state.cameraStream) {
-    state.cameraStream.getTracks().forEach((t) => t.stop());
-    state.cameraStream = null;
-  }
-  camVideo.srcObject = null;
-  state.prevFrameData = null;
-  state.targetProximityFactor = 0;
-  setCamUI(false, "Camera: Off");
-}
-
-function processCameraMotion(now) {
-  if (!state.cameraEnabled || !state.cameraStream) return;
-  if (now - state.lastMotionProcessTime < 110) return;
-  state.lastMotionProcessTime = now;
-
-  if (camVideo.videoWidth === 0 || camVideo.videoHeight === 0) return;
-
-  const w = motionCanvas.width;
-  const h = motionCanvas.height;
-  motionCtx.drawImage(camVideo, 0, 0, w, h);
-  const frame = motionCtx.getImageData(0, 0, w, h).data;
-
-  if (!state.prevFrameData) {
-    state.prevFrameData = new Uint8ClampedArray(frame);
-    return;
-  }
-
-  let sumX = 0, sumY = 0, weight = 0, changedPx = 0, lumaSum = 0;
-  let minX = w, maxX = 0, minY = h, maxY = 0;
-
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const idx = (y * w + x) * 4;
-      const cLuma = (frame[idx] * 2 + frame[idx + 1] * 5 + frame[idx + 2]) >> 3;
-      const pLuma = (state.prevFrameData[idx] * 2 + state.prevFrameData[idx + 1] * 5 + state.prevFrameData[idx + 2]) >> 3;
-      lumaSum += cLuma;
-
-      const diff = Math.abs(cLuma - pLuma);
-      if (diff > 20) {
-        const sx = w - 1 - x;
-        const wgt = diff - 16;
-        sumX += sx * wgt;
-        sumY += y * wgt;
-        weight += wgt;
-        changedPx++;
-        if (sx < minX) minX = sx;
-        if (sx > maxX) maxX = sx;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-      }
-    }
-  }
-
-  state.prevFrameData.set(frame);
-  const avgLuma = lumaSum / (w * h);
-
-  if (avgLuma < 10 || now - state.lastPresenceTime > SLEEP_TIMEOUT_MS) {
-    state.wasAway = true;
-    state.targetProximityFactor = 0;
-    camPillText.textContent = "CAM SLEEP";
-    if (state.mode === "eyes" && state.expression === "normal") {
-      state.expression = "sleepy";
-    }
-    return;
-  }
-
-  camPillText.textContent = "CAM TRACK";
-
-  if (weight > 950 && changedPx > 24) {
-    const rawCx = sumX / weight;
-    const rawCy = sumY / weight;
-    state.smoothCentroidX = lerp(state.smoothCentroidX, rawCx, 0.22);
-    state.smoothCentroidY = lerp(state.smoothCentroidY, rawCy, 0.22);
-
-    let nx = ((state.smoothCentroidX / w) - 0.5) * 1.9;
-    let ny = ((state.smoothCentroidY / h) - 0.5) * 1.85;
-    if (Math.abs(nx) < 0.14) nx = 0;
-    if (Math.abs(ny) < 0.14) ny = 0;
-
-    const spreadW = Math.max(0, (maxX - minX) / w);
-    const spreadH = Math.max(0, (maxY - minY) / h);
-    const closeness = Math.min(1, Math.max(0, ((spreadW + spreadH) * 0.5 - 0.34) / 0.55));
-    state.targetProximityFactor = closeness * 0.24;
-
-    if (state.wasAway || state.expression === "sleepy") {
-      state.wasAway = false;
-      if (now - state.lastExcitedTime > 12000) {
-        state.lastExcitedTime = now;
-        if (state.mode === "clock") {
-          clearTimeout(state.clockHoldTimer);
-          state.mode = "morphToEyes";
-          state.morphStartTime = now;
-        }
-        triggerTemporaryExpression("excited", 2600);
-        playSound("excited");
-      } else if (state.expression === "sleepy") {
-        state.expression = "normal";
-      }
-    }
-
-    state.lastPresenceTime = now;
-
-    if (state.touchHoldUntil === 0 && !state.isAwakeListening && state.mode === "eyes") {
-      state.targetLookX = Math.max(-0.85, Math.min(0.85, nx));
-      state.targetLookY = Math.max(-0.8, Math.min(0.8, ny));
-      state.camTrackingActiveUntil = now + 1500;
-      state.nextGazeTime = now + 4500;
-    }
-  } else {
-    state.smoothCentroidX = lerp(state.smoothCentroidX, w / 2, 0.15);
-    state.smoothCentroidY = lerp(state.smoothCentroidY, h / 2, 0.15);
-    if (state.camTrackingActiveUntil > 0 && now >= state.camTrackingActiveUntil) {
-      state.camTrackingActiveUntil = 0;
-      state.targetLookX = 0;
-      state.targetLookY = 0;
-      state.targetProximityFactor = 0;
-    }
-  }
-}
-
-// ==========================================
-// 8. CANVAS RESIZE & WAKE LOCK
+// 5. CANVAS EYE & CLOCK RENDERER
 // ==========================================
 function resizeCanvas() {
   const rect = canvas.getBoundingClientRect();
@@ -905,56 +466,32 @@ window.addEventListener("orientationchange", () => {
   setTimeout(resizeCanvas, 80);
   setTimeout(resizeCanvas, 300);
 });
-if (window.visualViewport) {
-  window.visualViewport.addEventListener("resize", resizeCanvas);
-}
+if (window.visualViewport) window.visualViewport.addEventListener("resize", resizeCanvas);
 resizeCanvas();
 
 let wakeLock = null;
 async function requestWakeLock() {
   try {
-    if ("wakeLock" in navigator) {
-      wakeLock = await navigator.wakeLock.request("screen");
-    }
+    if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen");
   } catch (_) {}
 }
 
-// ==========================================
-// 9. MATH & DRAWING HELPERS
-// ==========================================
-function lerp(a, b, t) {
-  return a + (b - a) * t;
-}
-
-function clamp01(v) {
-  return Math.max(0, Math.min(1, v));
-}
-
-function easeInOutCubic(t) {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-}
-
-function easeInOutQuint(t) {
-  return t < 0.5 ? 16 * t * t * t * t * t : 1 - Math.pow(-2 * t + 2, 5) / 2;
-}
-
+function lerp(a, b, t) { return a + (b - a) * t; }
+function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+function easeInOutCubic(t) { return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; }
+function easeInOutQuint(t) { return t < 0.5 ? 16 * t * t * t * t * t : 1 - Math.pow(-2 * t + 2, 5) / 2; }
 function easeOutBack(t) {
-  const c1 = 1.35;
-  const c3 = c1 + 1;
+  const c1 = 1.35, c3 = c1 + 1;
   return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
 }
 
-function drawSquircleEye(cx, cy, w, h, radius, pinch = 0, skewY = 0, squeeze = 0) {
+function drawSquircleEye(cx, cy, w, h, radius, pinch = 0, skewY = 0) {
   ctx.save();
   ctx.translate(cx, cy);
-  if (skewY !== 0) {
-    ctx.transform(1, skewY, 0, 1, 0, 0);
-  }
+  if (skewY !== 0) ctx.transform(1, skewY, 0, 1, 0, 0);
 
-  const effH = h * (1 - squeeze * 0.42);
-  const hw = w / 2;
-  const hh = effH / 2;
-  const r = Math.min(radius + squeeze * 18, hw, hh);
+  const hw = w / 2, hh = h / 2;
+  const r = Math.min(radius, hw, hh);
   const p = pinch * hh * 0.45;
 
   ctx.beginPath();
@@ -983,79 +520,38 @@ function drawSquircleEye(cx, cy, w, h, radius, pinch = 0, skewY = 0, squeeze = 0
   ctx.restore();
 }
 
-function drawSparkleStar(x, y, size) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.beginPath();
-  ctx.moveTo(0, -size);
-  ctx.quadraticCurveTo(0, 0, size, 0);
-  ctx.quadraticCurveTo(0, 0, 0, size);
-  ctx.quadraticCurveTo(0, 0, -size, 0);
-  ctx.quadraticCurveTo(0, 0, 0, -size);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
-
 function drawStylishSevenSegment(char, x, y, w, h, alpha = 1, showGhost = true) {
   const segMap = {
-    "0": [1, 1, 1, 1, 1, 1, 0],
-    "1": [0, 1, 1, 0, 0, 0, 0],
-    "2": [1, 1, 0, 1, 1, 0, 1],
-    "3": [1, 1, 1, 1, 0, 0, 1],
-    "4": [0, 1, 1, 0, 0, 1, 1],
-    "5": [1, 0, 1, 1, 0, 1, 1],
-    "6": [1, 0, 1, 1, 1, 1, 1],
-    "7": [1, 1, 1, 0, 0, 0, 0],
-    "8": [1, 1, 1, 1, 1, 1, 1],
+    "0": [1, 1, 1, 1, 1, 1, 0], "1": [0, 1, 1, 0, 0, 0, 0], "2": [1, 1, 0, 1, 1, 0, 1],
+    "3": [1, 1, 1, 1, 0, 0, 1], "4": [0, 1, 1, 0, 0, 1, 1], "5": [1, 0, 1, 1, 0, 1, 1],
+    "6": [1, 0, 1, 1, 1, 1, 1], "7": [1, 1, 1, 0, 0, 0, 0], "8": [1, 1, 1, 1, 1, 1, 1],
     "9": [1, 1, 1, 1, 0, 1, 1]
   };
   const active = segMap[char] || [0, 0, 0, 0, 0, 0, 0];
   ctx.save();
 
   const t = Math.max(3.5, w * 0.155);
-  const gap = t * 0.4;
-  const halfH = h / 2;
-  const bevel = t * 0.48;
+  const gap = t * 0.4, halfH = h / 2, bevel = t * 0.48;
 
   function drawHexH(sx, sy, sw) {
-    const x1 = sx + gap;
-    const x2 = sx + sw - gap;
-    const ht = t / 2;
+    const x1 = sx + gap, x2 = sx + sw - gap, ht = t / 2;
     ctx.beginPath();
-    ctx.moveTo(x1, sy);
-    ctx.lineTo(x1 + bevel, sy - ht);
-    ctx.lineTo(x2 - bevel, sy - ht);
-    ctx.lineTo(x2, sy);
-    ctx.lineTo(x2 - bevel, sy + ht);
-    ctx.lineTo(x1 + bevel, sy + ht);
-    ctx.closePath();
-    ctx.fill();
+    ctx.moveTo(x1, sy); ctx.lineTo(x1 + bevel, sy - ht); ctx.lineTo(x2 - bevel, sy - ht);
+    ctx.lineTo(x2, sy); ctx.lineTo(x2 - bevel, sy + ht); ctx.lineTo(x1 + bevel, sy + ht);
+    ctx.closePath(); ctx.fill();
   }
 
   function drawHexV(sx, sy, sh) {
-    const y1 = sy + gap;
-    const y2 = sy + sh - gap;
-    const ht = t / 2;
+    const y1 = sy + gap, y2 = sy + sh - gap, ht = t / 2;
     ctx.beginPath();
-    ctx.moveTo(sx, y1);
-    ctx.lineTo(sx + ht, y1 + bevel);
-    ctx.lineTo(sx + ht, y2 - bevel);
-    ctx.lineTo(sx, y2);
-    ctx.lineTo(sx - ht, y2 - bevel);
-    ctx.lineTo(sx - ht, y1 + bevel);
-    ctx.closePath();
-    ctx.fill();
+    ctx.moveTo(sx, y1); ctx.lineTo(sx + ht, y1 + bevel); ctx.lineTo(sx + ht, y2 - bevel);
+    ctx.lineTo(sx, y2); ctx.lineTo(sx - ht, y2 - bevel); ctx.lineTo(sx - ht, y1 + bevel);
+    ctx.closePath(); ctx.fill();
   }
 
   const renderPass = (isGhost) => {
-    if (isGhost) {
-      ctx.globalAlpha = alpha * 0.07;
-      ctx.shadowBlur = 0;
-    } else {
-      ctx.globalAlpha = alpha;
-      ctx.shadowBlur = GLOW_BLUR;
-    }
+    ctx.globalAlpha = isGhost ? alpha * 0.07 : alpha;
+    ctx.shadowBlur = isGhost ? 0 : GLOW_BLUR;
     if (isGhost ? !active[0] : active[0]) drawHexH(x, y, w);
     if (isGhost ? !active[1] : active[1]) drawHexV(x + w, y, halfH);
     if (isGhost ? !active[2] : active[2]) drawHexV(x + w, y + halfH, halfH);
@@ -1073,29 +569,18 @@ function drawStylishSevenSegment(char, x, y, w, h, alpha = 1, showGhost = true) 
 function drawCrispAmPm(ampm, x, y, w, h, alpha = 1) {
   ctx.save();
   ctx.globalAlpha = alpha;
-  ctx.strokeStyle = CYAN;
-  ctx.shadowColor = CYAN;
-  ctx.shadowBlur = GLOW_BLUR * 0.8;
-  ctx.lineWidth = Math.max(2.6, h * 0.13);
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
+  ctx.strokeStyle = CYAN; ctx.shadowColor = CYAN; ctx.shadowBlur = GLOW_BLUR * 0.8;
+  ctx.lineWidth = Math.max(2.6, h * 0.13); ctx.lineCap = "round"; ctx.lineJoin = "round";
 
-  const charW = w;
-  const gap = w * 0.36;
-
+  const charW = w, gap = w * 0.36;
   if (ampm[0] === "A") {
     ctx.beginPath();
-    ctx.moveTo(x, y + h);
-    ctx.lineTo(x + charW * 0.5, y);
-    ctx.lineTo(x + charW, y + h);
-    ctx.moveTo(x + charW * 0.18, y + h * 0.64);
-    ctx.lineTo(x + charW * 0.82, y + h * 0.64);
+    ctx.moveTo(x, y + h); ctx.lineTo(x + charW * 0.5, y); ctx.lineTo(x + charW, y + h);
+    ctx.moveTo(x + charW * 0.18, y + h * 0.64); ctx.lineTo(x + charW * 0.82, y + h * 0.64);
     ctx.stroke();
   } else {
     ctx.beginPath();
-    ctx.moveTo(x, y + h);
-    ctx.lineTo(x, y);
-    ctx.lineTo(x + charW * 0.72, y);
+    ctx.moveTo(x, y + h); ctx.lineTo(x, y); ctx.lineTo(x + charW * 0.72, y);
     ctx.quadraticCurveTo(x + charW, y, x + charW, y + h * 0.27);
     ctx.quadraticCurveTo(x + charW, y + h * 0.54, x + charW * 0.72, y + h * 0.54);
     ctx.lineTo(x, y + h * 0.54);
@@ -1104,255 +589,100 @@ function drawCrispAmPm(ampm, x, y, w, h, alpha = 1) {
 
   const mx = x + charW + gap;
   ctx.beginPath();
-  ctx.moveTo(mx, y + h);
-  ctx.lineTo(mx, y);
-  ctx.lineTo(mx + charW * 0.5, y + h * 0.56);
-  ctx.lineTo(mx + charW, y);
-  ctx.lineTo(mx + charW, y + h);
+  ctx.moveTo(mx, y + h); ctx.lineTo(mx, y); ctx.lineTo(mx + charW * 0.5, y + h * 0.56);
+  ctx.lineTo(mx + charW, y); ctx.lineTo(mx + charW, y + h);
   ctx.stroke();
-
   ctx.restore();
 }
 
-// ==========================================
-// 10. EXPRESSIONS & ATTENTIVE LISTENING EYES
-// ==========================================
 function renderEyes(time) {
-  const cx = state.width / 2;
-  const cy = state.height / 2;
-
+  const cx = state.width / 2, cy = state.height / 2;
   const baseSize = Math.min(state.height * 0.44, state.width * 0.23, 195);
   const baseGap = baseSize * 0.34;
+  const gx = state.lookX, gy = state.lookY;
 
-  const gx = state.lookX;
-  const gy = state.lookY;
-
-  const offsetX = gx * (baseSize * 0.42);
-  const offsetY = gy * (baseSize * 0.34);
-
+  const offsetX = gx * (baseSize * 0.42), offsetY = gy * (baseSize * 0.34);
   const leftScaleX = gx < 0 ? 1 + Math.abs(gx) * 0.24 : 1 - gx * 0.13;
   const rightScaleX = gx > 0 ? 1 + gx * 0.24 : 1 - Math.abs(gx) * 0.13;
   const verticalScale = 1 - gy * 0.08;
 
   const talkPulse = state.isSpeaking ? 1 + Math.sin(time * 0.028) * 0.06 : 1;
   const breath = (1 + Math.sin(time * 0.0022) * 0.01) * talkPulse;
-  const squeeze = state.proximityFactor;
-
-  let shakeX = 0;
-  let shakeY = 0;
-  if (state.mode === "alarm" || state.mode === "reminder") {
-    shakeX = Math.sin(time * 0.065) * 7.5;
-    shakeY = Math.cos(time * 0.055) * 3.5;
-  }
 
   const halfSpan = (baseSize + baseGap) / 2;
-  const leftCenterX = cx - halfSpan + offsetX + shakeX;
-  const rightCenterX = cx + halfSpan + offsetX + shakeX;
-  const eyesCenterY = cy + offsetY + shakeY;
+  const leftCenterX = cx - halfSpan + offsetX;
+  const rightCenterX = cx + halfSpan + offsetX;
+  const eyesCenterY = cy + offsetY;
 
   ctx.save();
-  ctx.fillStyle = CYAN;
-  ctx.shadowColor = CYAN;
-  ctx.shadowBlur = GLOW_BLUR;
-
-  // ALARM
-  if (state.mode === "alarm") {
-    const aw = baseSize * 0.92;
-    const ah = baseSize * 1.18;
-    drawSquircleEye(leftCenterX, eyesCenterY, aw, ah, ah * 0.48);
-    drawSquircleEye(rightCenterX, eyesCenterY, aw, ah, ah * 0.48);
-
-    ctx.font = `bold ${Math.round(baseSize * 0.36)}px sans-serif`;
-    ctx.textAlign = "center";
-    ctx.save();
-    ctx.translate(leftCenterX - aw * 0.72, eyesCenterY - ah * 0.35);
-    ctx.rotate(-0.22);
-    ctx.fillText("!", 0, 0);
-    ctx.restore();
-
-    ctx.save();
-    ctx.translate(rightCenterX + aw * 0.72, eyesCenterY - ah * 0.35);
-    ctx.rotate(0.22);
-    ctx.fillText("!", 0, 0);
-    ctx.restore();
-
-    ctx.strokeStyle = CYAN;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.arc(leftCenterX, eyesCenterY, aw * 0.68, Math.PI * 0.75, Math.PI * 1.25);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(rightCenterX, eyesCenterY, aw * 0.68, -Math.PI * 0.25, Math.PI * 0.25);
-    ctx.stroke();
-    ctx.restore();
-    return;
-  }
-
-  // REMINDER
-  if (state.mode === "reminder") {
-    const rw = baseSize * 0.95;
-    const rh = baseSize * 0.95;
-    drawSquircleEye(leftCenterX, eyesCenterY + 18, rw, rh, rw * 0.28);
-    drawSquircleEye(rightCenterX, eyesCenterY + 18, rw, rh, rw * 0.28);
-
-    const bellY = eyesCenterY - rh * 0.72 + Math.sin(time * 0.02) * 5;
-    const bellR = baseSize * 0.16;
-    ctx.beginPath();
-    ctx.arc(cx + shakeX, bellY, bellR, Math.PI, 0);
-    ctx.lineTo(cx + shakeX + bellR * 1.35, bellY + bellR * 1.1);
-    ctx.lineTo(cx + shakeX - bellR * 1.35, bellY + bellR * 1.1);
-    ctx.closePath();
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(cx + shakeX, bellY + bellR * 1.3, bellR * 0.32, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-    return;
-  }
+  ctx.fillStyle = CYAN; ctx.shadowColor = CYAN; ctx.shadowBlur = GLOW_BLUR;
 
   const openRatio = Math.max(0.035, 1 - state.blinkValue);
 
-  // LISTENING ("Hey Ripple" -> Eyes perk up +18% bigger & attentive!)
   if (state.expression === "listening") {
     const listenGrow = 1.18 + Math.sin(time * 0.01) * 0.025;
-    const lw = baseSize * listenGrow;
-    const lh = baseSize * (listenGrow + 0.04) * openRatio;
-    const rw = baseSize * listenGrow;
-    const rh = baseSize * (listenGrow + 0.04) * openRatio;
-
+    const lw = baseSize * listenGrow, lh = baseSize * (listenGrow + 0.04) * openRatio;
+    const rw = baseSize * listenGrow, rh = baseSize * (listenGrow + 0.04) * openRatio;
     const wideSpan = halfSpan * 1.07;
-    const lX = cx - wideSpan;
-    const rX = cx + wideSpan;
-    const lY = cy - 4;
+    const lX = cx - wideSpan, rX = cx + wideSpan, lY = cy - 4;
 
     drawSquircleEye(lX, lY, lw, lh, lw * 0.32);
     drawSquircleEye(rX, lY, rw, rh, rw * 0.32);
 
-    ctx.strokeStyle = CYAN;
-    ctx.lineCap = "round";
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = CYAN; ctx.lineCap = "round"; ctx.lineWidth = 3;
     [1, 2].forEach((ring) => {
       const waveAlpha = 0.35 + 0.45 * Math.sin(time * 0.012 - ring * 0.8);
-      ctx.save();
-      ctx.globalAlpha = Math.max(0.15, waveAlpha);
+      ctx.save(); ctx.globalAlpha = Math.max(0.15, waveAlpha);
       const rad = lw * 0.56 + ring * 13;
-      ctx.beginPath();
-      ctx.arc(lX, lY, rad, Math.PI * 0.82, Math.PI * 1.18);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(rX, lY, rad, -Math.PI * 0.18, Math.PI * 0.18);
-      ctx.stroke();
+      ctx.beginPath(); ctx.arc(lX, lY, rad, Math.PI * 0.82, Math.PI * 1.18); ctx.stroke();
+      ctx.beginPath(); ctx.arc(rX, lY, rad, -Math.PI * 0.18, Math.PI * 0.18); ctx.stroke();
       ctx.restore();
     });
-  }
-  // CURIOUS / THINKING
-  else if (state.expression === "curious") {
-    const lw = baseSize * 1.02 * breath;
-    const lh = baseSize * 1.08 * openRatio * breath;
-    const rw = baseSize * 0.88 * breath;
-    const rh = baseSize * 0.84 * openRatio * breath;
-
+  } else if (state.expression === "curious") {
+    const lw = baseSize * 1.02 * breath, lh = baseSize * 1.08 * openRatio * breath;
+    const rw = baseSize * 0.88 * breath, rh = baseSize * 0.84 * openRatio * breath;
     drawSquircleEye(leftCenterX, eyesCenterY + 5, lw, lh, lw * 0.28, 0, -0.06);
     drawSquircleEye(rightCenterX, eyesCenterY - 5, rw, rh, rw * 0.28, 0, 0.08);
-
     ctx.font = `bold ${Math.round(baseSize * 0.34)}px sans-serif`;
     ctx.fillText("?", rightCenterX + rw * 0.58, eyesCenterY - rh * 0.62);
-  }
-  // EXCITED
-  else if (state.expression === "excited") {
-    const bounce = Math.abs(Math.sin(time * 0.014)) * 14;
-    const pulse = 1.08 + Math.sin(time * 0.02) * 0.05;
-    const ew = baseSize * pulse * leftScaleX;
-    const eh = baseSize * pulse * 1.06 * leftScaleX;
-    const rw = baseSize * pulse * rightScaleX;
-    const rh = baseSize * pulse * 1.06 * rightScaleX;
-
-    drawSquircleEye(leftCenterX, eyesCenterY - bounce, ew, eh, ew * 0.34, 0, 0, squeeze * 0.5);
-    drawSquircleEye(rightCenterX, eyesCenterY - bounce, rw, rh, rw * 0.34, 0, 0, squeeze * 0.5);
-
-    ctx.fillStyle = "#000000";
-    ctx.shadowBlur = 0;
-    ctx.beginPath();
-    ctx.arc(leftCenterX, eyesCenterY - bounce + eh * 0.56, ew * 0.38, Math.PI, 0);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(rightCenterX, eyesCenterY - bounce + rh * 0.56, rw * 0.38, Math.PI, 0);
-    ctx.fill();
-
-    ctx.fillStyle = CYAN;
-    ctx.shadowBlur = GLOW_BLUR;
-    drawSparkleStar(leftCenterX - ew * 0.68, eyesCenterY - eh * 0.42 - bounce * 0.5, 8 + Math.sin(time * 0.015) * 4);
-    drawSparkleStar(rightCenterX + rw * 0.68, eyesCenterY - rh * 0.38 - bounce * 0.5, 8 + Math.cos(time * 0.015) * 4);
-  }
-  // HAPPY / TALKING
-  else if (state.expression === "happy") {
+  } else if (state.expression === "happy") {
     if (state.isSpeaking) {
-      const lw = baseSize * leftScaleX * breath;
-      const lh = baseSize * leftScaleX * openRatio * breath;
-      const rw = baseSize * rightScaleX * breath;
-      const rh = baseSize * rightScaleX * openRatio * breath;
-      drawSquircleEye(leftCenterX, eyesCenterY, lw, lh, lw * 0.3);
-      drawSquircleEye(rightCenterX, eyesCenterY, rw, rh, rw * 0.3);
+      drawSquircleEye(leftCenterX, eyesCenterY, baseSize * leftScaleX * breath, baseSize * leftScaleX * openRatio * breath, baseSize * 0.3);
+      drawSquircleEye(rightCenterX, eyesCenterY, baseSize * rightScaleX * breath, baseSize * rightScaleX * openRatio * breath, baseSize * 0.3);
     } else {
-      ctx.lineWidth = Math.max(10, baseSize * 0.11);
-      ctx.lineCap = "round";
-      ctx.strokeStyle = CYAN;
+      ctx.lineWidth = Math.max(10, baseSize * 0.11); ctx.lineCap = "round"; ctx.strokeStyle = CYAN;
       [leftCenterX, rightCenterX].forEach((ex, i) => {
         const sc = i === 0 ? leftScaleX : rightScaleX;
-        ctx.beginPath();
-        ctx.arc(ex, eyesCenterY + baseSize * 0.12, baseSize * 0.38 * sc, Math.PI * 1.12, Math.PI * 1.88);
-        ctx.stroke();
+        ctx.beginPath(); ctx.arc(ex, eyesCenterY + baseSize * 0.12, baseSize * 0.38 * sc, Math.PI * 1.12, Math.PI * 1.88); ctx.stroke();
       });
     }
-  }
-  // SLEEPY
-  else if (state.expression === "sleepy") {
-    const w = baseSize * 1.02;
-    const h = baseSize * 0.32 * openRatio;
-    drawSquircleEye(leftCenterX, eyesCenterY + 10, w * leftScaleX, h, h * 0.35);
-    drawSquircleEye(rightCenterX, eyesCenterY + 10, w * rightScaleX, h, h * 0.35);
-  }
-  // NORMAL IDLE
-  else {
-    const lw = baseSize * leftScaleX * breath;
-    const lh = baseSize * leftScaleX * verticalScale * openRatio * breath;
-    const rw = baseSize * rightScaleX * breath;
-    const rh = baseSize * rightScaleX * verticalScale * openRatio * breath;
-
-    drawSquircleEye(leftCenterX, eyesCenterY, lw, lh, lw * 0.28, 0, 0, squeeze);
-    drawSquircleEye(rightCenterX, eyesCenterY, rw, rh, rw * 0.28, 0, 0, squeeze);
+  } else {
+    drawSquircleEye(leftCenterX, eyesCenterY, baseSize * leftScaleX * breath, baseSize * leftScaleX * verticalScale * openRatio * breath, baseSize * 0.28);
+    drawSquircleEye(rightCenterX, eyesCenterY, baseSize * rightScaleX * breath, baseSize * rightScaleX * verticalScale * openRatio * breath, baseSize * 0.28);
   }
 
   ctx.restore();
 }
 
-// ==========================================
-// 11. DIGITAL CLOCK MORPH
-// ==========================================
 function getFormattedDateTime() {
   const now = new Date();
   let hours = now.getHours();
   const minutes = now.getMinutes();
   const seconds = now.getSeconds();
   const ampm = hours >= 12 ? "PM" : "AM";
-  hours = hours % 12;
-  hours = hours ? hours : 12;
+  hours = hours % 12 || 12;
 
   const hh = String(hours).padStart(2, "0");
   const mm = String(minutes).padStart(2, "0");
   const ss = String(seconds).padStart(2, "0");
-
   const days = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
   const months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
   const dateStr = `${days[now.getDay()]} • ${String(now.getDate()).padStart(2, "0")} ${months[now.getMonth()]}`;
-
   return { hh, mm, ss, ampm, dateStr, colonVisible: now.getMilliseconds() < 550 };
 }
 
 function renderMorphingClock(time, rawP) {
-  const cx = state.width / 2;
-  const cy = state.height / 2;
-
+  const cx = state.width / 2, cy = state.height / 2;
   const baseSize = Math.min(state.height * 0.44, state.width * 0.23, 195);
   const baseGap = baseSize * 0.34;
   const halfSpan = (baseSize + baseGap) / 2;
@@ -1369,22 +699,13 @@ function renderMorphingClock(time, rawP) {
   const mainDigitsW = digitW * 4 + digitGap * 2 + colonW;
   const fullBlockW = mainDigitsW + sideGap + sideTotalW;
   const startX = cx - fullBlockW / 2;
-
   const footerHeight = 34;
   const startY = cy - (digitH + footerHeight) / 2;
   const clockMidY = startY + digitH / 2;
 
   const { hh, mm, ss, ampm, dateStr, colonVisible } = getFormattedDateTime();
-
-  const gazeReturn = 1 - easeInOutCubic(clamp01(rawP / 0.30));
-  const curLookX = state.lookX * gazeReturn;
-  const curLookY = state.lookY * gazeReturn;
-  const leftScaleX = curLookX < 0 ? 1 + Math.abs(curLookX) * 0.24 : 1 - curLookX * 0.13;
-  const rightScaleX = curLookX > 0 ? 1 + curLookX * 0.24 : 1 - Math.abs(curLookX) * 0.13;
-
-  const eyeLeftX = cx - halfSpan + curLookX * (baseSize * 0.42);
-  const eyeRightX = cx + halfSpan + curLookX * (baseSize * 0.42);
-  const eyeY = cy + curLookY * (baseSize * 0.34);
+  const eyeLeftX = cx - halfSpan;
+  const eyeRightX = cx + halfSpan;
 
   const digitX = [
     startX,
@@ -1395,57 +716,30 @@ function renderMorphingClock(time, rawP) {
   const targetCentersX = digitX.map((x) => x + digitW / 2);
 
   ctx.save();
-  ctx.fillStyle = CYAN;
-  ctx.shadowColor = CYAN;
-  ctx.shadowBlur = GLOW_BLUR;
+  ctx.fillStyle = CYAN; ctx.shadowColor = CYAN; ctx.shadowBlur = GLOW_BLUR;
 
   if (rawP < 0.46) {
     const t = easeInOutCubic(rawP / 0.46);
     const leftPairCenter = lerp(eyeLeftX, (targetCentersX[0] + targetCentersX[1]) / 2, t);
     const rightPairCenter = lerp(eyeRightX, (targetCentersX[2] + targetCentersX[3]) / 2, t);
-    const curY = lerp(eyeY, clockMidY, t);
+    const curY = lerp(cy, clockMidY, t);
 
     if (t < 0.55) {
       const subT = easeInOutCubic(t / 0.55);
-      const lStartW = baseSize * leftScaleX;
-      const rStartW = baseSize * rightScaleX;
-      const lStartH = baseSize * leftScaleX;
-      const rStartH = baseSize * rightScaleX;
-
-      const targetPairW = digitW * 2 + digitGap * 0.92;
-      const targetPairH = digitH * 0.96;
+      const targetPairW = digitW * 2 + digitGap * 0.92, targetPairH = digitH * 0.96;
       const pinch = Math.sin(subT * Math.PI) * 1.08;
-
-      drawSquircleEye(
-        leftPairCenter,
-        curY,
-        lerp(lStartW, targetPairW, subT),
-        lerp(lStartH, targetPairH, subT),
-        lerp(lStartH * 0.28, targetPairH * 0.26, subT),
-        pinch
-      );
-      drawSquircleEye(
-        rightPairCenter,
-        curY,
-        lerp(rStartW, targetPairW, subT),
-        lerp(rStartH, targetPairH, subT),
-        lerp(rStartH * 0.28, targetPairH * 0.26, subT),
-        pinch
-      );
+      drawSquircleEye(leftPairCenter, curY, lerp(baseSize, targetPairW, subT), lerp(baseSize, targetPairH, subT), lerp(baseSize * 0.28, targetPairH * 0.26, subT), pinch);
+      drawSquircleEye(rightPairCenter, curY, lerp(baseSize, targetPairW, subT), lerp(baseSize, targetPairH, subT), lerp(baseSize * 0.28, targetPairH * 0.26, subT), pinch);
     } else {
       const splitT = easeInOutQuint((t - 0.55) / 0.45);
       const pairW = digitW * 2 + digitGap * 0.92;
       const capW = lerp(pairW * 0.48, digitW * 0.96, splitT);
       const capH = lerp(digitH * 0.96, digitH * 0.98, splitT);
-
       const c0 = lerp(leftPairCenter - pairW * 0.24, targetCentersX[0], splitT);
       const c1 = lerp(leftPairCenter + pairW * 0.24, targetCentersX[1], splitT);
       const c2 = lerp(rightPairCenter - pairW * 0.24, targetCentersX[2], splitT);
       const c3 = lerp(rightPairCenter + pairW * 0.24, targetCentersX[3], splitT);
-
-      [c0, c1, c2, c3].forEach((px) => {
-        drawSquircleEye(px, curY, capW, capH, capW * 0.36, 0);
-      });
+      [c0, c1, c2, c3].forEach((px) => drawSquircleEye(px, curY, capW, capH, capW * 0.36, 0));
     }
   } else {
     const t = clamp01((rawP - 0.46) / 0.54);
@@ -1453,56 +747,34 @@ function renderMorphingClock(time, rawP) {
     const chars = [hh[0], hh[1], mm[0], mm[1]];
 
     if (morphT < 0.99) {
-      ctx.save();
-      ctx.globalAlpha = (1 - morphT) * 0.85;
-      targetCentersX.forEach((px) => {
-        drawSquircleEye(px, clockMidY, digitW * 0.96, digitH * 0.98, digitW * 0.36);
-      });
+      ctx.save(); ctx.globalAlpha = (1 - morphT) * 0.85;
+      targetCentersX.forEach((px) => drawSquircleEye(px, clockMidY, digitW * 0.96, digitH * 0.98, digitW * 0.36));
       ctx.restore();
     }
 
-    digitX.forEach((px, idx) => {
-      drawStylishSevenSegment(chars[idx], px, startY, digitW, digitH, morphT, morphT > 0.65);
-    });
+    digitX.forEach((px, idx) => drawStylishSevenSegment(chars[idx], px, startY, digitW, digitH, morphT, morphT > 0.65));
 
     const colonT = easeOutBack(clamp01((t - 0.18) / 0.42));
-    if (colonT > 0.01) {
-      const showColon = rawP < 0.98 ? true : colonVisible;
-      if (showColon) {
-        const colonX = startX + digitW * 2 + digitGap + colonW / 2;
-        const r = Math.max(4, digitW * 0.075) * colonT;
-        ctx.save();
-        ctx.globalAlpha = clamp01(colonT);
-        [clockMidY - digitH * 0.21, clockMidY + digitH * 0.21].forEach((dy) => {
-          ctx.beginPath();
-          ctx.moveTo(colonX, dy - r);
-          ctx.lineTo(colonX + r, dy);
-          ctx.lineTo(colonX, dy + r);
-          ctx.lineTo(colonX - r, dy);
-          ctx.closePath();
-          ctx.fill();
-        });
-        ctx.restore();
-      }
+    if (colonT > 0.01 && (rawP < 0.98 || colonVisible)) {
+      const colonX = startX + digitW * 2 + digitGap + colonW / 2;
+      const r = Math.max(4, digitW * 0.075) * colonT;
+      ctx.save(); ctx.globalAlpha = clamp01(colonT);
+      [clockMidY - digitH * 0.21, clockMidY + digitH * 0.21].forEach((dy) => {
+        ctx.beginPath(); ctx.moveTo(colonX, dy - r); ctx.lineTo(colonX + r, dy);
+        ctx.lineTo(colonX, dy + r); ctx.lineTo(colonX - r, dy); ctx.closePath(); ctx.fill();
+      });
+      ctx.restore();
     }
 
     const sideT = clamp01((t - 0.32) / 0.55);
     const sideEase = easeOutBack(sideT);
     if (sideT > 0.01) {
       const sideX = digitX[3] + digitW + sideGap;
-      const topY = startY + 3;
-      const botY = startY + digitH - badgeH;
-
       const popScale = lerp(0.75, 1, sideEase);
-      ctx.save();
-      ctx.translate(sideX, topY);
-      ctx.scale(popScale, popScale);
-      drawCrispAmPm(ampm, 0, 0, badgeW, badgeH, clamp01(sideT));
-      ctx.restore();
+      ctx.save(); ctx.translate(sideX, startY + 3); ctx.scale(popScale, popScale);
+      drawCrispAmPm(ampm, 0, 0, badgeW, badgeH, clamp01(sideT)); ctx.restore();
 
-      ctx.save();
-      ctx.translate(sideX, botY);
-      ctx.scale(popScale, popScale);
+      ctx.save(); ctx.translate(sideX, startY + digitH - badgeH); ctx.scale(popScale, popScale);
       drawStylishSevenSegment(ss[0], 0, 0, badgeW, badgeH, clamp01(sideT) * 0.78, false);
       drawStylishSevenSegment(ss[1], badgeW * 1.32, 0, badgeW, badgeH, clamp01(sideT) * 0.78, false);
       ctx.restore();
@@ -1510,38 +782,25 @@ function renderMorphingClock(time, rawP) {
 
     const footerT = clamp01((t - 0.48) / 0.52);
     if (footerT > 0.01) {
-      ctx.save();
-      ctx.globalAlpha = footerT * 0.8;
+      ctx.save(); ctx.globalAlpha = footerT * 0.8;
       const lineY = startY + digitH + 20;
       const lineW = fullBlockW * 0.48 * easeInOutCubic(footerT);
-
-      ctx.strokeStyle = CYAN;
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(cx - lineW / 2, lineY);
-      ctx.lineTo(cx + lineW / 2, lineY);
-      ctx.stroke();
-
+      ctx.strokeStyle = CYAN; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(cx - lineW / 2, lineY); ctx.lineTo(cx + lineW / 2, lineY); ctx.stroke();
       ctx.font = `600 ${Math.max(12, Math.round(digitW * 0.17))}px "Courier New", monospace`;
-      ctx.textAlign = "center";
-      ctx.fillText(dateStr, cx, lineY + 21);
+      ctx.textAlign = "center"; ctx.fillText(dateStr, cx, lineY + 21);
       ctx.restore();
     }
   }
-
   ctx.restore();
 }
 
-// ==========================================
-// 12. ANIMATION LOOP
-// ==========================================
-function triggerClockMorph(durationMs = 5200) {
+function triggerClockMorph(durationMs = 5000) {
   if (state.mode !== "eyes") return;
   clearTimeout(state.clockHoldTimer);
   state.mode = "morphToClock";
   state.morphStartTime = performance.now();
-  playSound("morph");
-
+  playChirp("clock");
   state.clockHoldTimer = setTimeout(() => {
     if (state.mode === "clock" || state.mode === "morphToClock") {
       state.mode = "morphToEyes";
@@ -1550,17 +809,9 @@ function triggerClockMorph(durationMs = 5200) {
   }, durationMs + state.morphDuration);
 }
 
-function triggerTemporaryExpression(expr, durationMs = 2400) {
-  state.expression = expr;
-  state.expressionTimer = performance.now() + durationMs;
-}
-
 function updateLoop(time) {
   const dt = Math.min((time - state.lastFrameTime) / 1000, 0.05);
   state.lastFrameTime = time;
-
-  processCameraMotion(time);
-  checkDueSchedules();
 
   if (state.isAwakeListening && time >= state.awakeUntil) {
     state.isAwakeListening = false;
@@ -1568,24 +819,16 @@ function updateLoop(time) {
     if (state.expression === "listening") state.expression = "normal";
   }
 
-  if (!state.cameraEnabled && state.mode === "eyes" && state.expression === "normal") {
-    if (time - state.lastPresenceTime > SLEEP_TIMEOUT_MS) {
-      state.expression = "sleepy";
-    }
-  }
-
   ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, state.width, state.height);
 
   if (!state.isBlinking && time >= state.nextBlinkTime && state.mode === "eyes") {
-    state.isBlinking = true;
-    state.blinkProgress = 0;
+    state.isBlinking = true; state.blinkProgress = 0;
   }
   if (state.isBlinking) {
     state.blinkProgress += dt / 0.24;
     if (state.blinkProgress >= 1) {
-      state.isBlinking = false;
-      state.blinkValue = 0;
+      state.isBlinking = false; state.blinkValue = 0;
       state.nextBlinkTime = time + 8000 + Math.random() * 6000;
     } else {
       const wave = Math.sin(state.blinkProgress * Math.PI);
@@ -1593,77 +836,30 @@ function updateLoop(time) {
     }
   }
 
-  if (state.touchHoldUntil > 0 && time >= state.touchHoldUntil) {
-    state.touchHoldUntil = 0;
-    state.targetLookX = 0;
-    state.targetLookY = 0;
-    state.targetProximityFactor = 0;
-    state.nextGazeTime = time + 4000;
-  }
-
-  if (
-    state.touchHoldUntil === 0 &&
-    state.camTrackingActiveUntil === 0 &&
-    !state.isAwakeListening &&
-    time >= state.nextGazeTime &&
-    state.mode === "eyes"
-  ) {
-    const r = Math.random();
-    if (r < 0.72) {
-      state.targetLookX = 0;
-      state.targetLookY = 0;
-      state.targetProximityFactor = 0;
-    } else {
-      state.targetLookX = (Math.random() - 0.5) * 1.1;
-      state.targetLookY = (Math.random() - 0.5) * 0.8;
-    }
-    state.nextGazeTime = time + 4200 + Math.random() * 4500;
-  }
-
-  const stiffness = 36;
-  const damping = 13.5;
-  const forceX = (state.targetLookX - state.lookX) * stiffness - state.velX * damping;
-  const forceY = (state.targetLookY - state.lookY) * stiffness - state.velY * damping;
-  state.velX += forceX * dt;
-  state.velY += forceY * dt;
+  const stiffness = 38, damping = 13.5;
+  state.velX += ((state.targetLookX - state.lookX) * stiffness - state.velX * damping) * dt;
+  state.velY += ((state.targetLookY - state.lookY) * stiffness - state.velY * damping) * dt;
   state.lookX += state.velX * dt;
   state.lookY += state.velY * dt;
 
-  state.proximityFactor = lerp(state.proximityFactor, state.targetProximityFactor, Math.min(1, dt * 6));
-
-  if (state.targetLookX === 0 && Math.abs(state.lookX) < 0.0005 && Math.abs(state.velX) < 0.002) {
-    state.lookX = 0;
-    state.velX = 0;
-  }
-  if (state.targetLookY === 0 && Math.abs(state.lookY) < 0.0005 && Math.abs(state.velY) < 0.002) {
-    state.lookY = 0;
-    state.velY = 0;
-  }
-
   if (state.expression !== "normal" && state.expressionTimer > 0 && time >= state.expressionTimer) {
-    state.expression = "normal";
-    state.expressionTimer = 0;
+    state.expression = "normal"; state.expressionTimer = 0;
   }
 
-  if (state.autoClock && state.mode === "eyes" && !state.isAwakeListening && !state.isSpeaking && time >= state.nextClockTime) {
+  if (state.autoClock && state.mode === "eyes" && !state.isAwakeListening && !state.isSpeaking && !state.isFetchingAI && time >= state.nextClockTime) {
     triggerClockMorph(5000);
-    state.nextClockTime = time + 32000 + Math.random() * 12000;
+    state.nextClockTime = time + 35000;
   }
 
   if (state.mode === "morphToClock") {
-    const elapsed = time - state.morphStartTime;
-    state.morphProgress = clamp01(elapsed / state.morphDuration);
+    state.morphProgress = clamp01((time - state.morphStartTime) / state.morphDuration);
     if (state.morphProgress >= 1) state.mode = "clock";
     renderMorphingClock(time, state.morphProgress);
   } else if (state.mode === "clock") {
     renderMorphingClock(time, 1);
   } else if (state.mode === "morphToEyes") {
-    const elapsed = time - state.morphStartTime;
-    state.morphProgress = clamp01(1 - elapsed / state.morphDuration);
-    if (state.morphProgress <= 0) {
-      state.mode = "eyes";
-      state.nextClockTime = time + 32000;
-    }
+    state.morphProgress = clamp01(1 - (time - state.morphStartTime) / state.morphDuration);
+    if (state.morphProgress <= 0) { state.mode = "eyes"; state.nextClockTime = time + 35000; }
     renderMorphingClock(time, state.morphProgress);
   } else {
     renderEyes(time);
@@ -1671,52 +867,15 @@ function updateLoop(time) {
 
   requestAnimationFrame(updateLoop);
 }
-
 requestAnimationFrame(updateLoop);
 
 // ==========================================
-// 13. INTERACTIONS & CONTROLS WIRING
+// 6. UI CONTROLS WIRING
 // ==========================================
-canvas.addEventListener("pointerdown", (e) => {
-  initAudio();
-  requestWakeLock();
-  state.lastPresenceTime = performance.now();
-
-  if (state.mode === "alarm" || state.mode === "reminder") {
-    stopActiveAlert();
-    playSound("chirp");
-    return;
-  }
-
-  if (state.mode === "clock") {
-    clearTimeout(state.clockHoldTimer);
-    state.mode = "morphToEyes";
-    state.morphStartTime = performance.now();
-    return;
-  }
-
-  const rect = canvas.getBoundingClientRect();
-  const normX = (((e.clientX - rect.left) / state.width) - 0.5) * 2;
-  const normY = (((e.clientY - rect.top) / state.height) - 0.5) * 2;
-
-  if (Math.abs(normX) < 0.25 && Math.abs(normY) < 0.25) {
-    state.targetLookX = 0;
-    state.targetLookY = 0;
-    state.targetProximityFactor = 0;
-    state.touchHoldUntil = 0;
-    triggerTemporaryExpression("excited", 2200);
-    playSound("excited");
-  } else {
-    state.targetLookX = Math.max(-1, Math.min(1, normX * 1.15));
-    state.targetLookY = Math.max(-1, Math.min(1, normY * 1.15));
-    state.touchHoldUntil = performance.now() + 2000;
-    state.nextGazeTime = performance.now() + 6000;
-    playSound("chirp");
-  }
-});
-
 quickMenuBtn.addEventListener("click", (e) => {
   e.stopPropagation();
+  initAudio();
+  requestWakeLock();
   settingsModal.classList.remove("hidden");
 });
 
@@ -1725,42 +884,16 @@ closeSettings.addEventListener("click", () => {
 });
 
 btnSaveKey.addEventListener("click", () => {
-  const val = geminiKeyInput.value.trim();
-  state.geminiApiKey = val;
-  localStorage.setItem(STORAGE_KEY_API, val);
-  voiceStatusText.textContent = val ? "Gemini API Key saved!" : "API Key cleared.";
-  playSound("chirp");
+  const key = geminiKeyInput.value.trim();
+  state.geminiApiKey = key;
+  localStorage.setItem(STORAGE_KEY_API, key);
+  voiceStatusText.textContent = key ? "API Key saved!" : "API Key cleared.";
+  playChirp("wake");
 });
 
 btnToggleMic.addEventListener("click", () => {
-  if (state.micEnabled) stopVoiceRecognition();
-  else startVoiceRecognition();
-});
-
-btnListenNow.addEventListener("click", () => {
-  settingsModal.classList.add("hidden");
-  if (!state.micEnabled) startVoiceRecognition();
-  activateListeningMode(8000, false);
-});
-
-document.getElementById("btnQuickAlarm1m").addEventListener("click", () => {
-  addScheduleItem("alarm", Date.now() + 60000, "1-minute test alarm");
-  playSound("chirp");
-});
-
-document.getElementById("btnQuickRem1m").addEventListener("click", () => {
-  addScheduleItem("reminder", Date.now() + 60000, "1-minute test reminder");
-  playSound("chirp");
-});
-
-document.getElementById("btnStopAlarmNow").addEventListener("click", () => {
-  stopActiveAlert();
-  settingsModal.classList.add("hidden");
-});
-
-btnToggleCam.addEventListener("click", () => {
-  if (state.cameraEnabled) stopCamera();
-  else startCamera();
+  if (state.micEnabled) stopMic();
+  else startMic();
 });
 
 document.querySelectorAll("[data-expr]").forEach((btn) => {
@@ -1768,8 +901,8 @@ document.querySelectorAll("[data-expr]").forEach((btn) => {
     state.mode = "eyes";
     state.morphProgress = 0;
     state.expression = btn.getAttribute("data-expr");
-    state.expressionTimer = 0;
-    playSound(state.expression === "listening" ? "listen" : "chirp");
+    state.expressionTimer = state.expression === "normal" ? 0 : performance.now() + 5000;
+    playChirp("wake");
     settingsModal.classList.add("hidden");
   });
 });
@@ -1777,23 +910,7 @@ document.querySelectorAll("[data-expr]").forEach((btn) => {
 document.getElementById("btnMorphClock").addEventListener("click", () => {
   settingsModal.classList.add("hidden");
   state.mode = "eyes";
-  triggerClockMorph(5200);
-});
-
-document.getElementById("btnTestAlarm").addEventListener("click", () => {
-  settingsModal.classList.add("hidden");
-  triggerAlert("alarm", ALERT_DURATION_MS);
-});
-
-document.getElementById("btnLookCenter").addEventListener("click", () => {
-  state.mode = "eyes";
-  state.morphProgress = 0;
-  state.expression = "normal";
-  state.targetLookX = 0;
-  state.targetLookY = 0;
-  state.targetProximityFactor = 0;
-  state.touchHoldUntil = 0;
-  settingsModal.classList.add("hidden");
+  triggerClockMorph(5000);
 });
 
 document.getElementById("btnFullscreen").addEventListener("click", async () => {
