@@ -1,14 +1,20 @@
 /**
- * Ripple - Phase 1 (Smooth Gaze Return & Universal Screen Centering Fix)
- * - Fixed snap/cut when returning from touch gaze to center (smooth spring return)
- * - True geometric viewport centering across all phone aspect ratios, notches, and Chrome bars
+ * Ripple - Phase 2 (Front Camera Motion Tracking + Excited Greeting + 5.5 Min Sleep Timer)
+ * - Ultra-lightweight 64x48 Pixel-Diff Motion Tracker (zero heavy AI overhead for Vivo Y16)
+ * - Excited Greeting reaction when you appear after Ripple was alone/idle
+ * - Auto-Sleep after 5.5 minutes (330,000 ms) of inactivity or dark room
  */
 
 const canvas = document.getElementById("rippleCanvas");
 const ctx = canvas.getContext("2d");
 
+const camVideo = document.getElementById("camVideo");
+const motionCanvas = document.getElementById("motionCanvas");
+const motionCtx = motionCanvas.getContext("2d", { willReadFrequently: true });
+
 const CYAN = "#00E5FF";
 const GLOW_BLUR = 7;
+const SLEEP_TIMEOUT_MS = 330000; // 5.5 minutes (5 min 30 sec)
 
 const state = {
   width: 0,
@@ -21,7 +27,7 @@ const state = {
   morphStartTime: 0,
   morphDuration: 1250,
 
-  // Expression: 'normal' | 'happy' | 'curious' | 'listening' | 'sleepy' | 'angry'
+  // Expression: 'normal' | 'excited' | 'happy' | 'reading' | 'music' | 'curious' | 'listening' | 'sleepy' | 'angry'
   expression: "normal",
   expressionTimer: 0,
 
@@ -32,13 +38,23 @@ const state = {
   velY: 0,
   targetLookX: 0,
   targetLookY: 0,
-  touchHoldUntil: 0, // Holds gaze on touched point before smoothly returning to center
+  touchHoldUntil: 0,
 
   // Smooth Blinking
   blinkValue: 0,
   isBlinking: false,
   blinkProgress: 0,
   nextBlinkTime: performance.now() + 4500,
+
+  // Camera Motion Tracking State
+  cameraEnabled: false,
+  cameraStream: null,
+  prevFrameData: null,
+  lastMotionProcessTime: 0,
+  lastPresenceTime: performance.now(),
+  wasAway: false,
+  lastExcitedTime: 0,
+  camTrackingActiveUntil: 0,
 
   // Timers
   lastFrameTime: performance.now(),
@@ -53,7 +69,7 @@ const state = {
 };
 
 // ==========================================
-// 1. WEB AUDIO SYNTHESIZER
+// 1. WEB AUDIO SYNTHESIZER (EMO Chirps, Excited & Music Notes)
 // ==========================================
 let audioCtx = null;
 
@@ -73,12 +89,12 @@ function playSound(type) {
   if (!audioCtx) return;
 
   const now = audioCtx.currentTime;
-  const osc = audioCtx.createOscillator();
-  const gain = audioCtx.createGain();
-  osc.connect(gain);
-  gain.connect(audioCtx.destination);
 
   if (type === "chirp") {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
     osc.type = "sine";
     osc.frequency.setValueAtTime(620, now);
     osc.frequency.exponentialRampToValueAtTime(1180, now + 0.09);
@@ -87,7 +103,27 @@ function playSound(type) {
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
     osc.start(now);
     osc.stop(now + 0.18);
+  } else if (type === "excited") {
+    const notes = [580, 880, 740, 1280];
+    notes.forEach((freq, idx) => {
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.connect(g);
+      g.connect(audioCtx.destination);
+      o.type = "sine";
+      const t0 = now + idx * 0.075;
+      o.frequency.setValueAtTime(freq, t0);
+      o.frequency.exponentialRampToValueAtTime(freq * 1.22, t0 + 0.065);
+      g.gain.setValueAtTime(0.075, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.072);
+      o.start(t0);
+      o.stop(t0 + 0.075);
+    });
   } else if (type === "morph") {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
     osc.type = "sine";
     osc.frequency.setValueAtTime(360, now);
     osc.frequency.exponentialRampToValueAtTime(820, now + 0.25);
@@ -96,6 +132,10 @@ function playSound(type) {
     osc.start(now);
     osc.stop(now + 0.28);
   } else if (type === "angry") {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
     osc.type = "sawtooth";
     osc.frequency.setValueAtTime(240, now);
     osc.frequency.linearRampToValueAtTime(150, now + 0.22);
@@ -120,7 +160,149 @@ function playSound(type) {
 }
 
 // ==========================================
-// 2. TRUE UNIVERSAL VIEWPORT CENTERING
+// 2. LIGHTWEIGHT FRONT CAMERA MOTION TRACKER
+// ==========================================
+const camStatusText = document.getElementById("camStatusText");
+const toggleCameraCheckbox = document.getElementById("toggleCamera");
+
+async function startCameraTracking() {
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      camStatusText.textContent = "Camera not supported on this browser";
+      toggleCameraCheckbox.checked = false;
+      return;
+    }
+
+    camStatusText.textContent = "Starting front camera...";
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: "user",
+        width: { ideal: 160 },
+        height: { ideal: 120 }
+      },
+      audio: false
+    });
+
+    state.cameraStream = stream;
+    camVideo.srcObject = stream;
+    await camVideo.play();
+
+    state.cameraEnabled = true;
+    state.prevFrameData = null;
+    state.lastPresenceTime = performance.now();
+    state.wasAway = false;
+    camStatusText.textContent = "Active (Tracking movement in 64x48 grid)";
+  } catch (err) {
+    state.cameraEnabled = false;
+    toggleCameraCheckbox.checked = false;
+    camStatusText.textContent = "Permission denied or camera busy";
+  }
+}
+
+function stopCameraTracking() {
+  state.cameraEnabled = false;
+  if (state.cameraStream) {
+    state.cameraStream.getTracks().forEach((track) => track.stop());
+    state.cameraStream = null;
+  }
+  camVideo.srcObject = null;
+  state.prevFrameData = null;
+  camStatusText.textContent = "Off";
+}
+
+function processCameraMotion(now) {
+  if (!state.cameraEnabled || camVideo.readyState < 2) return;
+  if (now - state.lastMotionProcessTime < 85) return;
+  state.lastMotionProcessTime = now;
+
+  const w = motionCanvas.width; // 64
+  const h = motionCanvas.height; // 48
+  motionCtx.drawImage(camVideo, 0, 0, w, h);
+  const frame = motionCtx.getImageData(0, 0, w, h).data;
+
+  if (!state.prevFrameData) {
+    state.prevFrameData = new Uint8ClampedArray(frame);
+    return;
+  }
+
+  let sumX = 0;
+  let sumY = 0;
+  let motionWeight = 0;
+  let totalBrightness = 0;
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      const currLuma = (frame[idx] * 2 + frame[idx + 1] * 5 + frame[idx + 2]) >> 3;
+      const prevLuma = (state.prevFrameData[idx] * 2 + state.prevFrameData[idx + 1] * 5 + state.prevFrameData[idx + 2]) >> 3;
+      totalBrightness += currLuma;
+
+      const diff = Math.abs(currLuma - prevLuma);
+      if (diff > 24) {
+        const mirroredX = w - 1 - x;
+        sumX += mirroredX * diff;
+        sumY += y * diff;
+        motionWeight += diff;
+      }
+    }
+  }
+
+  state.prevFrameData.set(frame);
+
+  const avgBrightness = totalBrightness / (w * h);
+
+  // Dark room or no movement for 5.5 minutes (330,000 ms) -> Auto Sleepy mode
+  if (avgBrightness < 14 || now - state.lastPresenceTime > SLEEP_TIMEOUT_MS) {
+    state.wasAway = true;
+    if (state.mode === "eyes" && state.expression === "normal") {
+      state.expression = "sleepy";
+    }
+    return;
+  }
+
+  // Meaningful motion detected!
+  if (motionWeight > 1800) {
+    const centroidX = sumX / motionWeight;
+    const centroidY = sumY / motionWeight;
+
+    const normX = ((centroidX / w) - 0.5) * 2.1;
+    const normY = ((centroidY / h) - 0.5) * 1.5;
+
+    // Wake up from sleepy/away state with EXCITED greeting!
+    if (state.wasAway || state.expression === "sleepy") {
+      state.wasAway = false;
+      if (now - state.lastExcitedTime > 12000) {
+        state.lastExcitedTime = now;
+        if (state.mode === "clock") {
+          clearTimeout(state.clockHoldTimer);
+          state.mode = "morphToEyes";
+          state.morphStartTime = now;
+        }
+        triggerTemporaryExpression("excited", 2600);
+        playSound("excited");
+      } else if (state.expression === "sleepy") {
+        state.expression = "normal";
+      }
+    }
+
+    state.lastPresenceTime = now;
+
+    // Update target gaze if not currently locked by a manual screen tap
+    if (state.touchHoldUntil === 0 && state.mode === "eyes") {
+      state.targetLookX = Math.max(-1, Math.min(1, normX));
+      state.targetLookY = Math.max(-0.85, Math.min(0.85, normY));
+      state.camTrackingActiveUntil = now + 2200;
+      state.nextGazeTime = now + 4000;
+    }
+  } else if (state.camTrackingActiveUntil > 0 && now >= state.camTrackingActiveUntil) {
+    state.camTrackingActiveUntil = 0;
+    state.targetLookX = 0;
+    state.targetLookY = 0;
+  }
+}
+
+// ==========================================
+// 3. TRUE UNIVERSAL VIEWPORT CENTERING
 // ==========================================
 function resizeCanvas() {
   const rect = canvas.getBoundingClientRect();
@@ -151,7 +333,7 @@ async function requestWakeLock() {
 }
 
 // ==========================================
-// 3. SMOOTH MATH & EASING HELPERS
+// 4. SMOOTH MATH & EASING HELPERS
 // ==========================================
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -208,6 +390,20 @@ function drawSquircleEye(cx, cy, w, h, radius, pinch = 0, skewY = 0) {
   ctx.quadraticCurveTo(-hw, hh, -hw, hh - r);
   ctx.lineTo(-hw, -hh + r);
   ctx.quadraticCurveTo(-hw, -hh, -hw + r, -hh);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawSparkleStar(x, y, size) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.beginPath();
+  ctx.moveTo(0, -size);
+  ctx.quadraticCurveTo(0, 0, size, 0);
+  ctx.quadraticCurveTo(0, 0, 0, size);
+  ctx.quadraticCurveTo(0, 0, -size, 0);
+  ctx.quadraticCurveTo(0, 0, 0, -size);
   ctx.closePath();
   ctx.fill();
   ctx.restore();
@@ -334,7 +530,7 @@ function drawCrispAmPm(ampm, x, y, w, h, alpha = 1) {
 }
 
 // ==========================================
-// 4. SYMMETRICAL & PERSPECTIVE EYE RENDERER
+// 5. EXPRESSIONS & ACTIVITY MIMICRY RENDERER
 // ==========================================
 function renderEyes(time) {
   const cx = state.width / 2;
@@ -343,14 +539,12 @@ function renderEyes(time) {
   const baseSize = Math.min(state.height * 0.44, state.width * 0.23, 195);
   const baseGap = baseSize * 0.34;
 
-  // Continuous smooth gaze (no sudden jump/snap!)
   const gx = state.lookX;
   const gy = state.lookY;
 
   const offsetX = gx * (baseSize * 0.46);
   const offsetY = gy * (baseSize * 0.26);
 
-  // Horizontal 3D perspective: Left look (gx < 0) enlarges left eye; Right look (gx > 0) enlarges right eye
   const leftScaleX = 1 - gx * 0.16;
   const rightScaleX = 1 + gx * 0.16;
   const verticalScale = 1 - gy * 0.07;
@@ -364,7 +558,6 @@ function renderEyes(time) {
     shakeY = Math.cos(time * 0.05) * 3;
   }
 
-  // Exact symmetric X anchors around screen center (cx)
   const halfSpan = (baseSize + baseGap) / 2;
   const leftCenterX = cx - halfSpan + offsetX + shakeX;
   const rightCenterX = cx + halfSpan + offsetX + shakeX;
@@ -375,6 +568,7 @@ function renderEyes(time) {
   ctx.shadowColor = CYAN;
   ctx.shadowBlur = GLOW_BLUR;
 
+  // ALARM
   if (state.mode === "alarm") {
     const aw = baseSize * 0.92;
     const ah = baseSize * 1.18;
@@ -408,6 +602,7 @@ function renderEyes(time) {
     return;
   }
 
+  // REMINDER
   if (state.mode === "reminder") {
     const rw = baseSize * 0.95;
     const rh = baseSize * 0.95;
@@ -432,7 +627,124 @@ function renderEyes(time) {
 
   const openRatio = Math.max(0.035, 1 - state.blinkValue);
 
-  if (state.expression === "happy") {
+  // EXCITED
+  if (state.expression === "excited") {
+    const bounce = Math.abs(Math.sin(time * 0.014)) * 14;
+    const pulse = 1.08 + Math.sin(time * 0.02) * 0.05;
+    const ew = baseSize * pulse * leftScaleX;
+    const eh = baseSize * pulse * 1.06 * leftScaleX;
+    const rw = baseSize * pulse * rightScaleX;
+    const rh = baseSize * pulse * 1.06 * rightScaleX;
+
+    drawSquircleEye(leftCenterX, eyesCenterY - bounce, ew, eh, ew * 0.34);
+    drawSquircleEye(rightCenterX, eyesCenterY - bounce, rw, rh, rw * 0.34);
+
+    ctx.fillStyle = "#000000";
+    ctx.shadowBlur = 0;
+    ctx.beginPath();
+    ctx.arc(leftCenterX, eyesCenterY - bounce + eh * 0.56, ew * 0.38, Math.PI, 0);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(rightCenterX, eyesCenterY - bounce + rh * 0.56, rw * 0.38, Math.PI, 0);
+    ctx.fill();
+
+    ctx.fillStyle = CYAN;
+    ctx.shadowBlur = GLOW_BLUR;
+    const sp1 = 8 + Math.sin(time * 0.015) * 4;
+    const sp2 = 8 + Math.cos(time * 0.015) * 4;
+    drawSparkleStar(leftCenterX - ew * 0.68, eyesCenterY - eh * 0.42 - bounce * 0.5, sp1);
+    drawSparkleStar(rightCenterX + rw * 0.68, eyesCenterY - rh * 0.38 - bounce * 0.5, sp2);
+  }
+  // READING MIMICRY
+  else if (state.expression === "reading") {
+    const scanX = Math.sin(time * 0.004) * (baseSize * 0.16);
+    const rw = baseSize * 0.88;
+    const rh = baseSize * 0.66 * openRatio;
+    const eyeY = eyesCenterY - baseSize * 0.14;
+
+    drawSquircleEye(leftCenterX + scanX, eyeY, rw, rh, rw * 0.26, 0, 0.06);
+    drawSquircleEye(rightCenterX + scanX, eyeY, rw, rh, rw * 0.26, 0, -0.06);
+
+    const bookY = eyesCenterY + baseSize * 0.46;
+    const pageW = baseSize * 0.56;
+    const pageH = baseSize * 0.26;
+    ctx.strokeStyle = CYAN;
+    ctx.lineWidth = 3.5;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    ctx.beginPath();
+    ctx.moveTo(cx, bookY);
+    ctx.quadraticCurveTo(cx - pageW * 0.5, bookY - pageH * 0.45, cx - pageW, bookY - pageH * 0.15);
+    ctx.lineTo(cx - pageW, bookY + pageH * 0.65);
+    ctx.quadraticCurveTo(cx - pageW * 0.5, bookY + pageH * 0.35, cx, bookY + pageH * 0.8);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx, bookY);
+    ctx.quadraticCurveTo(cx + pageW * 0.5, bookY - pageH * 0.45, cx + pageW, bookY - pageH * 0.15);
+    ctx.lineTo(cx + pageW, bookY + pageH * 0.65);
+    ctx.quadraticCurveTo(cx + pageW * 0.5, bookY + pageH * 0.35, cx, bookY + pageH * 0.8);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx, bookY);
+    ctx.lineTo(cx, bookY + pageH * 0.8);
+    ctx.stroke();
+  }
+  // MUSIC PLAYING MIMICRY
+  else if (state.expression === "music") {
+    const bob = Math.sin(time * 0.009) * 7;
+    const tilt = Math.sin(time * 0.0045) * 0.06;
+
+    ctx.save();
+    ctx.translate(cx, eyesCenterY + bob);
+    ctx.rotate(tilt);
+
+    const mw = baseSize * 0.84;
+    const mh = baseSize * 0.84;
+    const span = (mw + baseSize * 0.3) / 2;
+
+    drawSquircleEye(-span, 8, mw, mh, mw * 0.28);
+    drawSquircleEye(span, 8, mw, mh, mw * 0.28);
+
+    ctx.strokeStyle = "#000000";
+    ctx.shadowBlur = 0;
+    ctx.lineWidth = Math.max(7, mw * 0.11);
+    ctx.lineCap = "round";
+    [-span, span].forEach((ex) => {
+      ctx.beginPath();
+      ctx.arc(ex, 16, mw * 0.26, Math.PI * 1.12, Math.PI * 1.88);
+      ctx.stroke();
+    });
+
+    ctx.strokeStyle = CYAN;
+    ctx.fillStyle = CYAN;
+    ctx.shadowColor = CYAN;
+    ctx.shadowBlur = GLOW_BLUR;
+    ctx.lineWidth = Math.max(7, baseSize * 0.065);
+
+    const bandR = span + mw * 0.58;
+    ctx.beginPath();
+    ctx.arc(0, 6, bandR, Math.PI * 1.04, Math.PI * 1.96);
+    ctx.stroke();
+
+    const cupW = baseSize * 0.16;
+    const cupH = mh * 0.72;
+    ctx.beginPath();
+    ctx.roundRect(-bandR - cupW * 0.55, 8 - cupH / 2, cupW, cupH, 8);
+    ctx.roundRect(bandR - cupW * 0.45, 8 - cupH / 2, cupW, cupH, 8);
+    ctx.fill();
+
+    const noteFloat = (time * 0.03) % 24;
+    ctx.font = `bold ${Math.round(baseSize * 0.24)}px sans-serif`;
+    ctx.fillText("♪", -bandR - 14, -mh * 0.5 - noteFloat * 0.6);
+    ctx.fillText("♫", bandR + 6, -mh * 0.42 - ((noteFloat + 12) % 24) * 0.6);
+
+    ctx.restore();
+  }
+  // HAPPY
+  else if (state.expression === "happy") {
     ctx.lineWidth = Math.max(10, baseSize * 0.11);
     ctx.lineCap = "round";
     ctx.strokeStyle = CYAN;
@@ -442,7 +754,9 @@ function renderEyes(time) {
       ctx.arc(ex, eyesCenterY + baseSize * 0.12, baseSize * 0.38 * sc, Math.PI * 1.12, Math.PI * 1.88);
       ctx.stroke();
     });
-  } else if (state.expression === "listening") {
+  }
+  // LISTENING
+  else if (state.expression === "listening") {
     [leftCenterX, rightCenterX].forEach((ex, i) => {
       const sc = (i === 0 ? leftScaleX : rightScaleX) * 1.06;
       const r = baseSize * 0.46 * sc;
@@ -467,7 +781,9 @@ function renderEyes(time) {
       ctx.lineTo(rightCenterX + dist, eyesCenterY + waveH);
       ctx.stroke();
     });
-  } else if (state.expression === "curious") {
+  }
+  // CURIOUS
+  else if (state.expression === "curious") {
     const lw = baseSize * 0.98 * breath;
     const lh = baseSize * 1.04 * openRatio * breath;
     const rw = baseSize * 0.86 * breath;
@@ -478,12 +794,16 @@ function renderEyes(time) {
 
     ctx.font = `bold ${Math.round(baseSize * 0.34)}px sans-serif`;
     ctx.fillText("?", rightCenterX + rw * 0.58, eyesCenterY - rh * 0.62);
-  } else if (state.expression === "sleepy") {
+  }
+  // SLEEPY
+  else if (state.expression === "sleepy") {
     const w = baseSize * 1.02;
     const h = baseSize * 0.32 * openRatio;
     drawSquircleEye(leftCenterX, eyesCenterY + 10, w * leftScaleX, h, h * 0.35);
     drawSquircleEye(rightCenterX, eyesCenterY + 10, w * rightScaleX, h, h * 0.35);
-  } else if (state.expression === "angry") {
+  }
+  // ANNOYED / ANGRY
+  else if (state.expression === "angry") {
     const w = baseSize * 0.98;
     const h = baseSize * 0.42 * openRatio;
     drawSquircleEye(leftCenterX, eyesCenterY, w * leftScaleX, h, h * 0.3, 0, 0.14);
@@ -509,7 +829,9 @@ function renderEyes(time) {
     ctx.arc(ax + 7, ay + 7, 6, Math.PI, Math.PI * 1.5);
     ctx.stroke();
     ctx.restore();
-  } else {
+  }
+  // NORMAL IDLE
+  else {
     const lw = baseSize * leftScaleX * breath;
     const lh = baseSize * leftScaleX * verticalScale * openRatio * breath;
     const rw = baseSize * rightScaleX * breath;
@@ -523,7 +845,7 @@ function renderEyes(time) {
 }
 
 // ==========================================
-// 5. TRUE-CENTERED DIGITAL CLOCK MORPH
+// 6. TRUE-CENTERED DIGITAL CLOCK MORPH
 // ==========================================
 function getFormattedDateTime() {
   const now = new Date();
@@ -562,12 +884,10 @@ function renderMorphingClock(time, rawP) {
   const sideGap = digitGap * 0.9;
   const sideTotalW = badgeW * 2.32;
 
-  // Total visual width INCLUDING right AM/PM stack so the entire clock block is 100% centered!
   const mainDigitsW = digitW * 4 + digitGap * 2 + colonW;
   const fullBlockW = mainDigitsW + sideGap + sideTotalW;
   const startX = cx - fullBlockW / 2;
 
-  // Center vertically including the bottom date line
   const footerHeight = 34;
   const startY = cy - (digitH + footerHeight) / 2;
   const clockMidY = startY + digitH / 2;
@@ -597,7 +917,6 @@ function renderMorphingClock(time, rawP) {
   ctx.shadowColor = CYAN;
   ctx.shadowBlur = GLOW_BLUR;
 
-  // STAGE 1 (0.00 -> 0.46): Liquid Stretch & Mitosis Split into 4 Digit Capsules
   if (rawP < 0.46) {
     const t = easeInOutCubic(rawP / 0.46);
     const leftPairCenter = lerp(eyeLeftX, (targetCentersX[0] + targetCentersX[1]) / 2, t);
@@ -646,9 +965,7 @@ function renderMorphingClock(time, rawP) {
         drawSquircleEye(px, curY, capW, capH, capW * 0.36, 0);
       });
     }
-  }
-  // STAGE 2 (0.46 -> 1.00): Beveled 7-Segment LEDs + Crisp AM/PM + Centered Date
-  else {
+  } else {
     const t = clamp01((rawP - 0.46) / 0.54);
     const morphT = easeInOutCubic(clamp01(t / 0.52));
     const chars = [hh[0], hh[1], mm[0], mm[1]];
@@ -666,7 +983,6 @@ function renderMorphingClock(time, rawP) {
       drawStylishSevenSegment(chars[idx], px, startY, digitW, digitH, morphT, morphT > 0.65);
     });
 
-    // Double-Diamond Colon
     const colonT = easeOutBack(clamp01((t - 0.18) / 0.42));
     if (colonT > 0.01) {
       const showColon = rawP < 0.98 ? true : colonVisible;
@@ -688,7 +1004,6 @@ function renderMorphingClock(time, rawP) {
       }
     }
 
-    // Crisp 'AM' / 'PM' Badge + Live Seconds on the Right
     const sideT = clamp01((t - 0.32) / 0.55);
     const sideEase = easeOutBack(sideT);
     if (sideT > 0.01) {
@@ -726,7 +1041,6 @@ function renderMorphingClock(time, rawP) {
       ctx.restore();
     }
 
-    // Centered Tech Date & Divider Line
     const footerT = clamp01((t - 0.48) / 0.52);
     if (footerT > 0.01) {
       ctx.save();
@@ -753,7 +1067,7 @@ function renderMorphingClock(time, rawP) {
 }
 
 // ==========================================
-// 6. DELTA-TIME SPRING ANIMATION LOOP
+// 7. DELTA-TIME SPRING ANIMATION LOOP
 // ==========================================
 function triggerClockMorph(durationMs = 5200) {
   if (state.mode !== "eyes") return;
@@ -791,6 +1105,16 @@ function updateLoop(time) {
   const dt = Math.min((time - state.lastFrameTime) / 1000, 0.05);
   state.lastFrameTime = time;
 
+  // Run lightweight camera tracking if enabled
+  processCameraMotion(time);
+
+  // Also check inactivity sleep even when camera is off (5.5 minutes)
+  if (!state.cameraEnabled && state.mode === "eyes" && state.expression === "normal") {
+    if (time - state.lastPresenceTime > SLEEP_TIMEOUT_MS) {
+      state.expression = "sleepy";
+    }
+  }
+
   ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, state.width, state.height);
 
@@ -811,7 +1135,7 @@ function updateLoop(time) {
     }
   }
 
-  // 2. Touch Gaze Hold -> Smooth Return to Center (No sudden jump/cut!)
+  // 2. Touch Gaze Hold -> Smooth Return to Center
   if (state.touchHoldUntil > 0 && time >= state.touchHoldUntil) {
     state.touchHoldUntil = 0;
     state.targetLookX = 0;
@@ -819,8 +1143,13 @@ function updateLoop(time) {
     state.nextGazeTime = time + 3500;
   }
 
-  // 3. Idle Curious Gaze Movement
-  if (state.touchHoldUntil === 0 && time >= state.nextGazeTime && state.mode === "eyes") {
+  // 3. Idle Curious Gaze Movement (only when camera isn't actively tracking you)
+  if (
+    state.touchHoldUntil === 0 &&
+    state.camTrackingActiveUntil === 0 &&
+    time >= state.nextGazeTime &&
+    state.mode === "eyes"
+  ) {
     const r = Math.random();
     if (r < 0.55) {
       state.targetLookX = 0;
@@ -832,7 +1161,7 @@ function updateLoop(time) {
     state.nextGazeTime = time + 3200 + Math.random() * 4000;
   }
 
-  // Overdamped / Critically Damped Spring (no harsh snap, pure fluid return)
+  // Overdamped Spring Physics
   const stiffness = 48;
   const damping = 13.8;
   const forceX = (state.targetLookX - state.lookX) * stiffness - state.velX * damping;
@@ -842,7 +1171,6 @@ function updateLoop(time) {
   state.lookX += state.velX * dt;
   state.lookY += state.velY * dt;
 
-  // Tiny micro-epsilon settle (0.0005) so eye glides all the way home without any visible step
   if (
     state.targetLookX === 0 &&
     Math.abs(state.lookX) < 0.0005 &&
@@ -900,11 +1228,12 @@ function updateLoop(time) {
 requestAnimationFrame(updateLoop);
 
 // ==========================================
-// 7. INTERACTIONS & HIDDEN SETTINGS UI
+// 8. INTERACTIONS & HIDDEN SETTINGS UI
 // ==========================================
 canvas.addEventListener("click", (e) => {
   initAudio();
   requestWakeLock();
+  state.lastPresenceTime = performance.now();
 
   if (state.mode === "alarm" || state.mode === "reminder") {
     clearTimeout(state.alertTimeout);
@@ -934,11 +1263,10 @@ canvas.addEventListener("click", (e) => {
       triggerTemporaryExpression("angry", 2200);
       playSound("angry");
     } else {
-      triggerTemporaryExpression("happy", 2000);
-      playSound("chirp");
+      triggerTemporaryExpression("excited", 2200);
+      playSound("excited");
     }
   } else {
-    // Look smoothly at the touched spot for 1.8 seconds, then glide smoothly back to center!
     state.targetLookX = Math.max(-1, Math.min(1, normX));
     state.targetLookY = Math.max(-1, Math.min(1, normY));
     state.touchHoldUntil = performance.now() + 1800;
@@ -970,7 +1298,7 @@ document.querySelectorAll("[data-expr]").forEach((btn) => {
     state.morphProgress = 0;
     state.expression = btn.getAttribute("data-expr");
     state.expressionTimer = 0;
-    playSound("chirp");
+    playSound(state.expression === "excited" ? "excited" : "chirp");
     settingsModal.classList.add("hidden");
   });
 });
@@ -1010,6 +1338,14 @@ document.getElementById("btnLookCenter").addEventListener("click", () => {
   state.targetLookY = 0;
   state.touchHoldUntil = 0;
   settingsModal.classList.add("hidden");
+});
+
+toggleCameraCheckbox.addEventListener("change", (e) => {
+  if (e.target.checked) {
+    startCameraTracking();
+  } else {
+    stopCameraTracking();
+  }
 });
 
 document.getElementById("toggleAutoClock").addEventListener("change", (e) => {
