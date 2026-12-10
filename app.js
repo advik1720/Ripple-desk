@@ -1,8 +1,7 @@
 /**
- * Ripple - Phase 1 (Final HD Visual & Physics Engine)
- * - Equal symmetrical eyes at center; directional 3D perspective scaling on Left/Right/Up/Down gaze
- * - Crisp vector 'AM' / 'PM' typography (fixed 'PN' 7-segment artifact)
- * - Butter-smooth delta-time spring physics & seamless liquid Eye-to-Clock morphing
+ * Ripple - Phase 1 (Smooth Gaze Return & Universal Screen Centering Fix)
+ * - Fixed snap/cut when returning from touch gaze to center (smooth spring return)
+ * - True geometric viewport centering across all phone aspect ratios, notches, and Chrome bars
  */
 
 const canvas = document.getElementById("rippleCanvas");
@@ -33,6 +32,7 @@ const state = {
   velY: 0,
   targetLookX: 0,
   targetLookY: 0,
+  touchHoldUntil: 0, // Holds gaze on touched point before smoothly returning to center
 
   // Smooth Blinking
   blinkValue: 0,
@@ -42,7 +42,7 @@ const state = {
 
   // Timers
   lastFrameTime: performance.now(),
-  nextGazeTime: performance.now() + 3200,
+  nextGazeTime: performance.now() + 3500,
   nextClockTime: performance.now() + 28000,
   clockHoldTimer: null,
   alertTimeout: null,
@@ -120,16 +120,25 @@ function playSound(type) {
 }
 
 // ==========================================
-// 2. CANVAS RESIZE & WAKE LOCK
+// 2. TRUE UNIVERSAL VIEWPORT CENTERING
 // ==========================================
 function resizeCanvas() {
-  state.width = window.innerWidth;
-  state.height = window.innerHeight;
-  canvas.width = state.width * state.dpr;
-  canvas.height = state.height * state.dpr;
+  const rect = canvas.getBoundingClientRect();
+  state.width = rect.width || (window.visualViewport ? window.visualViewport.width : window.innerWidth);
+  state.height = rect.height || (window.visualViewport ? window.visualViewport.height : window.innerHeight);
+  canvas.width = Math.round(state.width * state.dpr);
+  canvas.height = Math.round(state.height * state.dpr);
   ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
 }
+
 window.addEventListener("resize", resizeCanvas);
+window.addEventListener("orientationchange", () => {
+  setTimeout(resizeCanvas, 80);
+  setTimeout(resizeCanvas, 300);
+});
+if (window.visualViewport) {
+  window.visualViewport.addEventListener("resize", resizeCanvas);
+}
 resizeCanvas();
 
 let wakeLock = null;
@@ -166,9 +175,6 @@ function easeOutBack(t) {
   return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
 }
 
-/**
- * Draws an EMO-style squircle eye with optional liquid pinch
- */
 function drawSquircleEye(cx, cy, w, h, radius, pinch = 0, skewY = 0) {
   ctx.save();
   ctx.translate(cx, cy);
@@ -207,9 +213,6 @@ function drawSquircleEye(cx, cy, w, h, radius, pinch = 0, skewY = 0) {
   ctx.restore();
 }
 
-/**
- * Draws a beveled 7-Segment LED Digit (for 0-9)
- */
 function drawStylishSevenSegment(char, x, y, w, h, alpha = 1, showGhost = true) {
   const segMap = {
     "0": [1, 1, 1, 1, 1, 1, 0],
@@ -286,9 +289,6 @@ function drawStylishSevenSegment(char, x, y, w, h, alpha = 1, showGhost = true) 
   ctx.restore();
 }
 
-/**
- * Draws crisp 14-segment vector 'AM' / 'PM' badge so 'M' never looks like 'N'
- */
 function drawCrispAmPm(ampm, x, y, w, h, alpha = 1) {
   ctx.save();
   ctx.globalAlpha = alpha;
@@ -302,7 +302,6 @@ function drawCrispAmPm(ampm, x, y, w, h, alpha = 1) {
   const charW = w;
   const gap = w * 0.36;
 
-  // First letter: 'A' or 'P'
   if (ampm[0] === "A") {
     ctx.beginPath();
     ctx.moveTo(x, y + h);
@@ -312,7 +311,6 @@ function drawCrispAmPm(ampm, x, y, w, h, alpha = 1) {
     ctx.lineTo(x + charW * 0.82, y + h * 0.64);
     ctx.stroke();
   } else {
-    // Crisp 'P'
     ctx.beginPath();
     ctx.moveTo(x, y + h);
     ctx.lineTo(x, y);
@@ -323,7 +321,6 @@ function drawCrispAmPm(ampm, x, y, w, h, alpha = 1) {
     ctx.stroke();
   }
 
-  // Second letter: Crisp 'M' with center V-valley
   const mx = x + charW + gap;
   ctx.beginPath();
   ctx.moveTo(mx, y + h);
@@ -343,12 +340,12 @@ function renderEyes(time) {
   const cx = state.width / 2;
   const cy = state.height / 2;
 
-  const baseSize = Math.min(state.height * 0.44, state.width * 0.24, 195);
+  const baseSize = Math.min(state.height * 0.44, state.width * 0.23, 195);
   const baseGap = baseSize * 0.34;
 
-  // Deadzone snap so near-zero lookX/lookY is strictly 0 (100% equal eyes when centered!)
-  const gx = Math.abs(state.lookX) < 0.015 ? 0 : state.lookX;
-  const gy = Math.abs(state.lookY) < 0.015 ? 0 : state.lookY;
+  // Continuous smooth gaze (no sudden jump/snap!)
+  const gx = state.lookX;
+  const gy = state.lookY;
 
   const offsetX = gx * (baseSize * 0.46);
   const offsetY = gy * (baseSize * 0.26);
@@ -356,11 +353,8 @@ function renderEyes(time) {
   // Horizontal 3D perspective: Left look (gx < 0) enlarges left eye; Right look (gx > 0) enlarges right eye
   const leftScaleX = 1 - gx * 0.16;
   const rightScaleX = 1 + gx * 0.16;
-
-  // Vertical 3D perspective: Looking up/down subtly scales height & shifts perspective
   const verticalScale = 1 - gy * 0.07;
 
-  // Subtle idle breathing (identical on both eyes)
   const breath = 1 + Math.sin(time * 0.0022) * 0.01;
 
   let shakeX = 0;
@@ -370,8 +364,10 @@ function renderEyes(time) {
     shakeY = Math.cos(time * 0.05) * 3;
   }
 
-  const leftCenterX = cx - (baseSize / 2 + baseGap / 2) + offsetX + shakeX;
-  const rightCenterX = cx + (baseSize / 2 + baseGap / 2) + offsetX + shakeX;
+  // Exact symmetric X anchors around screen center (cx)
+  const halfSpan = (baseSize + baseGap) / 2;
+  const leftCenterX = cx - halfSpan + offsetX + shakeX;
+  const rightCenterX = cx + halfSpan + offsetX + shakeX;
   const eyesCenterY = cy + offsetY + shakeY;
 
   ctx.save();
@@ -514,8 +510,6 @@ function renderEyes(time) {
     ctx.stroke();
     ctx.restore();
   } else {
-    // NORMAL HD IDLE EMO EYES:
-    // Both eyes are 100% identical when looking center, and scale smoothly with gaze direction!
     const lw = baseSize * leftScaleX * breath;
     const lh = baseSize * leftScaleX * verticalScale * openRatio * breath;
     const rw = baseSize * rightScaleX * breath;
@@ -529,7 +523,7 @@ function renderEyes(time) {
 }
 
 // ==========================================
-// 5. ULTRA-SMOOTH LIQUID EYE-TO-CLOCK MORPH
+// 5. TRUE-CENTERED DIGITAL CLOCK MORPH
 // ==========================================
 function getFormattedDateTime() {
   const now = new Date();
@@ -555,29 +549,39 @@ function renderMorphingClock(time, rawP) {
   const cx = state.width / 2;
   const cy = state.height / 2;
 
-  const baseSize = Math.min(state.height * 0.44, state.width * 0.24, 195);
+  const baseSize = Math.min(state.height * 0.44, state.width * 0.23, 195);
   const baseGap = baseSize * 0.34;
+  const halfSpan = (baseSize + baseGap) / 2;
 
-  const digitW = Math.min(state.width * 0.11, state.height * 0.24, 92);
+  const digitW = Math.min(state.width * 0.105, state.height * 0.23, 90);
   const digitH = digitW * 1.76;
   const digitGap = digitW * 0.28;
   const colonW = digitW * 0.42;
+  const badgeW = digitW * 0.34;
+  const badgeH = digitH * 0.31;
+  const sideGap = digitGap * 0.9;
+  const sideTotalW = badgeW * 2.32;
 
-  const totalMainW = digitW * 4 + digitGap * 2 + colonW;
-  const startX = cx - totalMainW / 2 - digitW * 0.25;
-  const startY = cy - digitH / 2 - 8;
+  // Total visual width INCLUDING right AM/PM stack so the entire clock block is 100% centered!
+  const mainDigitsW = digitW * 4 + digitGap * 2 + colonW;
+  const fullBlockW = mainDigitsW + sideGap + sideTotalW;
+  const startX = cx - fullBlockW / 2;
+
+  // Center vertically including the bottom date line
+  const footerHeight = 34;
+  const startY = cy - (digitH + footerHeight) / 2;
+  const clockMidY = startY + digitH / 2;
 
   const { hh, mm, ss, ampm, dateStr, colonVisible } = getFormattedDateTime();
 
-  // Smoothly return any active gaze to center during first 30% of morph
   const gazeReturn = 1 - easeInOutCubic(clamp01(rawP / 0.30));
   const curLookX = state.lookX * gazeReturn;
   const curLookY = state.lookY * gazeReturn;
   const leftScaleX = 1 - curLookX * 0.16;
   const rightScaleX = 1 + curLookX * 0.16;
 
-  const eyeLeftX = cx - (baseSize / 2 + baseGap / 2) + curLookX * (baseSize * 0.46);
-  const eyeRightX = cx + (baseSize / 2 + baseGap / 2) + curLookX * (baseSize * 0.46);
+  const eyeLeftX = cx - halfSpan + curLookX * (baseSize * 0.46);
+  const eyeRightX = cx + halfSpan + curLookX * (baseSize * 0.46);
   const eyeY = cy + curLookY * (baseSize * 0.26);
 
   const digitX = [
@@ -593,15 +597,14 @@ function renderMorphingClock(time, rawP) {
   ctx.shadowColor = CYAN;
   ctx.shadowBlur = GLOW_BLUR;
 
-  // STAGE 1 (0.00 -> 0.46): Smooth Liquid Stretch & Mitosis Split into 4 Digit Capsules
+  // STAGE 1 (0.00 -> 0.46): Liquid Stretch & Mitosis Split into 4 Digit Capsules
   if (rawP < 0.46) {
     const t = easeInOutCubic(rawP / 0.46);
     const leftPairCenter = lerp(eyeLeftX, (targetCentersX[0] + targetCentersX[1]) / 2, t);
     const rightPairCenter = lerp(eyeRightX, (targetCentersX[2] + targetCentersX[3]) / 2, t);
-    const curY = lerp(eyeY, cy - 8, t);
+    const curY = lerp(eyeY, clockMidY, t);
 
     if (t < 0.55) {
-      // Smooth horizontal expansion with liquid center pinch
       const subT = easeInOutCubic(t / 0.55);
       const lStartW = baseSize * leftScaleX;
       const rStartW = baseSize * rightScaleX;
@@ -629,7 +632,6 @@ function renderMorphingClock(time, rawP) {
         pinch
       );
     } else {
-      // Seamless mitosis division from 2 pinched eyes into 4 vertical capsules
       const splitT = easeInOutQuint((t - 0.55) / 0.45);
       const pairW = digitW * 2 + digitGap * 0.92;
       const capW = lerp(pairW * 0.48, digitW * 0.96, splitT);
@@ -645,7 +647,7 @@ function renderMorphingClock(time, rawP) {
       });
     }
   }
-  // STAGE 2 (0.46 -> 1.00): Capsules Crystallize into Beveled 7-Segment LEDs + Crisp AM/PM + Date
+  // STAGE 2 (0.46 -> 1.00): Beveled 7-Segment LEDs + Crisp AM/PM + Centered Date
   else {
     const t = clamp01((rawP - 0.46) / 0.54);
     const morphT = easeInOutCubic(clamp01(t / 0.52));
@@ -655,7 +657,7 @@ function renderMorphingClock(time, rawP) {
       ctx.save();
       ctx.globalAlpha = (1 - morphT) * 0.85;
       targetCentersX.forEach((px) => {
-        drawSquircleEye(px, cy - 8, digitW * 0.96, digitH * 0.98, digitW * 0.36);
+        drawSquircleEye(px, clockMidY, digitW * 0.96, digitH * 0.98, digitW * 0.36);
       });
       ctx.restore();
     }
@@ -673,7 +675,7 @@ function renderMorphingClock(time, rawP) {
         const r = Math.max(4, digitW * 0.075) * colonT;
         ctx.save();
         ctx.globalAlpha = clamp01(colonT);
-        [cy - 8 - digitH * 0.21, cy - 8 + digitH * 0.21].forEach((dy) => {
+        [clockMidY - digitH * 0.21, clockMidY + digitH * 0.21].forEach((dy) => {
           ctx.beginPath();
           ctx.moveTo(colonX, dy - r);
           ctx.lineTo(colonX + r, dy);
@@ -690,13 +692,10 @@ function renderMorphingClock(time, rawP) {
     const sideT = clamp01((t - 0.32) / 0.55);
     const sideEase = easeOutBack(sideT);
     if (sideT > 0.01) {
-      const badgeW = digitW * 0.34;
-      const badgeH = digitH * 0.31;
-      const sideX = digitX[3] + digitW + digitGap * 0.95;
+      const sideX = digitX[3] + digitW + sideGap;
       const topY = startY + 3;
       const botY = startY + digitH - badgeH;
 
-      // Subtle Spark Burst on Pop
       if (sideT > 0.05 && sideT < 0.65) {
         const sp = (sideT - 0.05) / 0.6;
         ctx.save();
@@ -713,14 +712,12 @@ function renderMorphingClock(time, rawP) {
 
       const popScale = lerp(0.75, 1, sideEase);
 
-      // Crisp Vector AM / PM (no 'PN' confusion!)
       ctx.save();
       ctx.translate(sideX, topY);
       ctx.scale(popScale, popScale);
       drawCrispAmPm(ampm, 0, 0, badgeW, badgeH, clamp01(sideT));
       ctx.restore();
 
-      // Live Seconds below AM/PM
       ctx.save();
       ctx.translate(sideX, botY);
       ctx.scale(popScale, popScale);
@@ -729,13 +726,13 @@ function renderMorphingClock(time, rawP) {
       ctx.restore();
     }
 
-    // Minimalist Tech Date & Divider Line
+    // Centered Tech Date & Divider Line
     const footerT = clamp01((t - 0.48) / 0.52);
     if (footerT > 0.01) {
       ctx.save();
       ctx.globalAlpha = footerT * 0.8;
-      const lineY = startY + digitH + 22;
-      const lineW = totalMainW * 0.55 * easeInOutCubic(footerT);
+      const lineY = startY + digitH + 20;
+      const lineW = fullBlockW * 0.48 * easeInOutCubic(footerT);
 
       ctx.strokeStyle = CYAN;
       ctx.lineWidth = 1.5;
@@ -747,7 +744,7 @@ function renderMorphingClock(time, rawP) {
       ctx.font = `600 ${Math.max(12, Math.round(digitW * 0.17))}px "Courier New", monospace`;
       ctx.textAlign = "center";
       ctx.letterSpacing = "3px";
-      ctx.fillText(dateStr, cx, lineY + 22);
+      ctx.fillText(dateStr, cx, lineY + 21);
       ctx.restore();
     }
   }
@@ -791,46 +788,53 @@ function triggerAlert(type, durationMs = 4500) {
 }
 
 function updateLoop(time) {
-  const dt = Math.min((time - state.lastFrameTime) / 1000, 0.05); // Cap dt at 50ms for smoothness
+  const dt = Math.min((time - state.lastFrameTime) / 1000, 0.05);
   state.lastFrameTime = time;
 
   ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, state.width, state.height);
 
-  // 1. Natural Random Blinking (10-14s interval, smooth ease-in-out curve)
+  // 1. Natural Random Blinking (10-14s interval)
   if (!state.isBlinking && time >= state.nextBlinkTime && state.mode === "eyes") {
     state.isBlinking = true;
     state.blinkProgress = 0;
   }
   if (state.isBlinking) {
-    state.blinkProgress += dt / 0.24; // 240ms silky blink
+    state.blinkProgress += dt / 0.24;
     if (state.blinkProgress >= 1) {
       state.isBlinking = false;
       state.blinkValue = 0;
       state.nextBlinkTime = time + 8000 + Math.random() * 6000;
     } else {
-      // Symmetric close & open curve
       const wave = Math.sin(state.blinkProgress * Math.PI);
       state.blinkValue = wave * wave;
     }
   }
 
-  // 2. Idle Curious Gaze Movement (returns cleanly to exact 0,0 center)
-  if (time >= state.nextGazeTime && state.mode === "eyes") {
+  // 2. Touch Gaze Hold -> Smooth Return to Center (No sudden jump/cut!)
+  if (state.touchHoldUntil > 0 && time >= state.touchHoldUntil) {
+    state.touchHoldUntil = 0;
+    state.targetLookX = 0;
+    state.targetLookY = 0;
+    state.nextGazeTime = time + 3500;
+  }
+
+  // 3. Idle Curious Gaze Movement
+  if (state.touchHoldUntil === 0 && time >= state.nextGazeTime && state.mode === "eyes") {
     const r = Math.random();
-    if (r < 0.5) {
+    if (r < 0.55) {
       state.targetLookX = 0;
       state.targetLookY = 0;
     } else {
       state.targetLookX = (Math.random() - 0.5) * 1.75;
       state.targetLookY = (Math.random() - 0.5) * 0.95;
     }
-    state.nextGazeTime = time + 3000 + Math.random() * 4000;
+    state.nextGazeTime = time + 3200 + Math.random() * 4000;
   }
 
-  // Frame-rate independent Critically Damped Spring for buttery eye movement
-  const stiffness = 65;
-  const damping = 14;
+  // Overdamped / Critically Damped Spring (no harsh snap, pure fluid return)
+  const stiffness = 48;
+  const damping = 13.8;
   const forceX = (state.targetLookX - state.lookX) * stiffness - state.velX * damping;
   const forceY = (state.targetLookY - state.lookY) * stiffness - state.velY * damping;
   state.velX += forceX * dt;
@@ -838,37 +842,37 @@ function updateLoop(time) {
   state.lookX += state.velX * dt;
   state.lookY += state.velY * dt;
 
-  // Snap to exact 0 when very close to center so both eyes stay 100% equal
+  // Tiny micro-epsilon settle (0.0005) so eye glides all the way home without any visible step
   if (
     state.targetLookX === 0 &&
-    Math.abs(state.lookX) < 0.008 &&
-    Math.abs(state.velX) < 0.02
+    Math.abs(state.lookX) < 0.0005 &&
+    Math.abs(state.velX) < 0.002
   ) {
     state.lookX = 0;
     state.velX = 0;
   }
   if (
     state.targetLookY === 0 &&
-    Math.abs(state.lookY) < 0.008 &&
-    Math.abs(state.velY) < 0.02
+    Math.abs(state.lookY) < 0.0005 &&
+    Math.abs(state.velY) < 0.002
   ) {
     state.lookY = 0;
     state.velY = 0;
   }
 
-  // 3. Reset temporary expressions
+  // 4. Reset temporary expressions
   if (state.expression !== "normal" && state.expressionTimer > 0 && time >= state.expressionTimer) {
     state.expression = "normal";
     state.expressionTimer = 0;
   }
 
-  // 4. Auto Clock Morph Schedule
+  // 5. Auto Clock Morph Schedule
   if (state.autoClock && state.mode === "eyes" && time >= state.nextClockTime) {
     triggerClockMorph(5000);
     state.nextClockTime = time + 32000 + Math.random() * 12000;
   }
 
-  // 5. Render Active State
+  // 6. Render Active State
   if (state.mode === "morphToClock") {
     const elapsed = time - state.morphStartTime;
     state.morphProgress = clamp01(elapsed / state.morphDuration);
@@ -917,15 +921,15 @@ canvas.addEventListener("click", (e) => {
     return;
   }
 
-  const normX = ((e.clientX / state.width) - 0.5) * 2;
-  const normY = ((e.clientY / state.height) - 0.5) * 2;
-  state.targetLookX = Math.max(-1, Math.min(1, normX));
-  state.targetLookY = Math.max(-1, Math.min(1, normY));
-  state.nextGazeTime = performance.now() + 3500;
+  const rect = canvas.getBoundingClientRect();
+  const normX = (((e.clientX - rect.left) / state.width) - 0.5) * 2;
+  const normY = (((e.clientY - rect.top) / state.height) - 0.5) * 2;
 
   if (Math.abs(normX) < 0.35 && Math.abs(normY) < 0.35) {
     state.targetLookX = 0;
     state.targetLookY = 0;
+    state.touchHoldUntil = 0;
+    state.nextGazeTime = performance.now() + 3500;
     if (Math.random() < 0.35) {
       triggerTemporaryExpression("angry", 2200);
       playSound("angry");
@@ -934,7 +938,12 @@ canvas.addEventListener("click", (e) => {
       playSound("chirp");
     }
   } else {
-    triggerTemporaryExpression("curious", 2000);
+    // Look smoothly at the touched spot for 1.8 seconds, then glide smoothly back to center!
+    state.targetLookX = Math.max(-1, Math.min(1, normX));
+    state.targetLookY = Math.max(-1, Math.min(1, normY));
+    state.touchHoldUntil = performance.now() + 1800;
+    state.nextGazeTime = performance.now() + 6000;
+    triggerTemporaryExpression("curious", 1800);
     playSound("chirp");
   }
 });
@@ -985,21 +994,21 @@ document.getElementById("btnTestReminder").addEventListener("click", () => {
 document.getElementById("btnLookLeft").addEventListener("click", () => {
   state.targetLookX = -0.9;
   state.targetLookY = 0;
-  state.nextGazeTime = performance.now() + 5000;
+  state.touchHoldUntil = performance.now() + 2800;
   settingsModal.classList.add("hidden");
 });
 
 document.getElementById("btnLookRight").addEventListener("click", () => {
   state.targetLookX = 0.9;
   state.targetLookY = 0;
-  state.nextGazeTime = performance.now() + 5000;
+  state.touchHoldUntil = performance.now() + 2800;
   settingsModal.classList.add("hidden");
 });
 
 document.getElementById("btnLookCenter").addEventListener("click", () => {
   state.targetLookX = 0;
   state.targetLookY = 0;
-  state.nextGazeTime = performance.now() + 5000;
+  state.touchHoldUntil = 0;
   settingsModal.classList.add("hidden");
 });
 
