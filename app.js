@@ -1,9 +1,8 @@
 /**
- * Ripple - Phase 2 (Fixed Directional Eye Perspective + Reliable Camera Trigger + Excited & Activity Mimicry)
- * - Fixed gaze sign so looking RIGHT enlarges RIGHT eye, and looking LEFT enlarges LEFT eye
- * - Direct button trigger inside hidden settings (Top-Left Double Tap) for Front Camera permission & motion tracking
- * - Excited greeting reaction when spotting presence/motion after being away or sleepy
- * - Auto-sleep after 5.5 minutes (330,000 ms) of inactivity or dark room
+ * Ripple - Phase 2 (v3 Bulletproof Camera Fallback + True Screen-Side Perspective)
+ * - Fixes camera permission & stream startup on Android Chrome/Brave (explicit constraints + fallback + frame polling)
+ * - Maps screen-left / screen-right motion & gaze cleanly so looking to the RIGHT side of the screen
+ *   enlarges the RIGHT eye and looking to the LEFT side enlarges the LEFT eye
  */
 
 const canvas = document.getElementById("rippleCanvas");
@@ -18,6 +17,7 @@ const camBadgeLabel = document.getElementById("camBadgeLabel");
 const btnToggleCam = document.getElementById("btnToggleCam");
 const camStatusText = document.getElementById("camStatusText");
 const gazeDebugVal = document.getElementById("gazeDebugVal");
+const motionScoreVal = document.getElementById("motionScoreVal");
 
 const CYAN = "#00E5FF";
 const GLOW_BLUR = 7;
@@ -38,7 +38,7 @@ const state = {
   expression: "normal",
   expressionTimer: 0,
 
-  // Spring-damped Gaze (-1 = left, 0 = center, +1 = right)
+  // Screen-space Gaze: -1 = Screen Left, 0 = Center, +1 = Screen Right
   lookX: 0,
   lookY: 0,
   velX: 0,
@@ -58,6 +58,7 @@ const state = {
   cameraStream: null,
   prevFrameData: null,
   lastMotionProcessTime: 0,
+  lastMotionScore: 0,
   lastPresenceTime: performance.now(),
   wasAway: false,
   lastExcitedTime: 0,
@@ -167,7 +168,7 @@ function playSound(type) {
 }
 
 // ==========================================
-// 2. LIGHTWEIGHT FRONT CAMERA MOTION TRACKER
+// 2. BULLETPROOF FRONT CAMERA MOTION TRACKER
 // ==========================================
 function updateCameraUI(active, statusMsg, badgeText = "CAM ON") {
   state.cameraEnabled = active;
@@ -186,41 +187,62 @@ function updateCameraUI(active, statusMsg, badgeText = "CAM ON") {
   }
 }
 
+async function acquireFrontCameraStream() {
+  // Try specific front camera constraints first, then graceful fallbacks for Android devices
+  const attempts = [
+    { video: { facingMode: { ideal: "user" }, width: { ideal: 320 }, height: { ideal: 240 } }, audio: false },
+    { video: { facingMode: "user" }, audio: false },
+    { video: true, audio: false }
+  ];
+
+  let lastErr = null;
+  for (const constraints of attempts) {
+    try {
+      return await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error("Unable to access camera");
+}
+
 async function startCameraTracking() {
   initAudio();
   try {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      updateCameraUI(false, "Browser does not support getUserMedia camera.");
+      updateCameraUI(false, "Camera API not available in this browser.");
       return;
     }
 
-    if (window.location.protocol !== "https:" && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1") {
-      updateCameraUI(false, "Camera requires HTTPS (use GitHub Pages https:// link).");
-      return;
-    }
-
-    camStatusText.textContent = "Requesting front camera permission...";
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: { ideal: "user" },
-        width: { ideal: 160 },
-        height: { ideal: 120 }
-      },
-      audio: false
-    });
+    camStatusText.textContent = "Opening camera permission prompt...";
+    const stream = await acquireFrontCameraStream();
 
     state.cameraStream = stream;
     camVideo.srcObject = stream;
-    await camVideo.play();
+    camVideo.setAttribute("playsinline", "");
+    camVideo.muted = true;
+
+    await new Promise((resolve) => {
+      if (camVideo.readyState >= 2) return resolve();
+      camVideo.onloadedmetadata = () => resolve();
+      setTimeout(resolve, 1200);
+    });
+
+    try {
+      await camVideo.play();
+    } catch (_) {
+      // Autoplay fallback handled by frame polling
+    }
 
     state.prevFrameData = null;
     state.lastPresenceTime = performance.now();
     state.wasAway = false;
-    updateCameraUI(true, "Active! Move hand or face in front of camera.", "CAM TRACK");
+    updateCameraUI(true, "Camera active! Wave hand or move in front.", "CAM TRACK");
     playSound("chirp");
   } catch (err) {
-    const reason = err && err.name ? `${err.name}: ${err.message || "Permission blocked"}` : "Camera access blocked";
-    updateCameraUI(false, reason);
+    const errName = err && err.name ? err.name : "CameraError";
+    const errMsg = err && err.message ? err.message : "Permission denied";
+    updateCameraUI(false, `${errName}: ${errMsg}. Check Chrome/Brave site camera permission.`);
   }
 }
 
@@ -231,13 +253,17 @@ function stopCameraTracking() {
   }
   camVideo.srcObject = null;
   state.prevFrameData = null;
+  if (motionScoreVal) motionScoreVal.textContent = "0";
   updateCameraUI(false, "Camera stopped.");
 }
 
 function processCameraMotion(now) {
-  if (!state.cameraEnabled || camVideo.readyState < 2) return;
+  if (!state.cameraEnabled || !state.cameraStream) return;
   if (now - state.lastMotionProcessTime < 85) return;
   state.lastMotionProcessTime = now;
+
+  // Ensure video frame is ready even if readyState lags on some Android webviews
+  if (camVideo.videoWidth === 0 || camVideo.videoHeight === 0) return;
 
   const w = motionCanvas.width; // 64
   const h = motionCanvas.height; // 48
@@ -252,6 +278,7 @@ function processCameraMotion(now) {
   let sumX = 0;
   let sumY = 0;
   let motionWeight = 0;
+  let activePixels = 0;
   let totalBrightness = 0;
 
   for (let y = 0; y < h; y++) {
@@ -262,21 +289,23 @@ function processCameraMotion(now) {
       totalBrightness += currLuma;
 
       const diff = Math.abs(currLuma - prevLuma);
-      if (diff > 20) {
-        // Mirror X so moving your hand to screen-right maps to +X (right side of screen)
-        const mirroredX = w - 1 - x;
-        sumX += mirroredX * diff;
+      if (diff > 16) {
+        // Front camera is mirrored: moving to screen RIGHT corresponds to lower raw X, so (w - 1 - x) maps to screen RIGHT (+X)
+        const screenX = w - 1 - x;
+        sumX += screenX * diff;
         sumY += y * diff;
         motionWeight += diff;
+        activePixels++;
       }
     }
   }
 
   state.prevFrameData.set(frame);
+  if (motionScoreVal) motionScoreVal.textContent = String(activePixels);
+
   const avgBrightness = totalBrightness / (w * h);
 
-  // Dark room or no activity for 5.5 minutes -> Sleepy mode
-  if (avgBrightness < 12 || now - state.lastPresenceTime > SLEEP_TIMEOUT_MS) {
+  if (avgBrightness < 10 || now - state.lastPresenceTime > SLEEP_TIMEOUT_MS) {
     state.wasAway = true;
     camBadgeLabel.textContent = "CAM SLEEP";
     if (state.mode === "eyes" && state.expression === "normal") {
@@ -287,12 +316,12 @@ function processCameraMotion(now) {
 
   camBadgeLabel.textContent = "CAM TRACK";
 
-  // Motion detected!
-  if (motionWeight > 1350) {
-    const centroidX = sumX / motionWeight;
-    const centroidY = sumY / motionWeight;
+  // Trigger tracking on noticeable movement (either pixel diff weight or active changed pixels)
+  if (motionWeight > 700 || activePixels > 28) {
+    const centroidX = motionWeight > 0 ? sumX / motionWeight : w / 2;
+    const centroidY = motionWeight > 0 ? sumY / motionWeight : h / 2;
 
-    const normX = ((centroidX / w) - 0.5) * 2.2;
+    const normX = ((centroidX / w) - 0.5) * 2.3;
     const normY = ((centroidY / h) - 0.5) * 1.6;
 
     if (state.wasAway || state.expression === "sleepy") {
@@ -564,19 +593,18 @@ function renderEyes(time) {
   const baseSize = Math.min(state.height * 0.44, state.width * 0.23, 195);
   const baseGap = baseSize * 0.34;
 
-  // gx < 0 means looking LEFT (left eye larger)
-  // gx > 0 means looking RIGHT (right eye larger)
+  // Screen-space coordinates:
+  // gx < 0 => looking toward LEFT side of screen => Left Eye is larger
+  // gx > 0 => looking toward RIGHT side of screen => Right Eye is larger
   const gx = state.lookX;
   const gy = state.lookY;
 
   const offsetX = gx * (baseSize * 0.46);
   const offsetY = gy * (baseSize * 0.26);
 
-  // FIXED DIRECTIONAL 3D PERSPECTIVE:
-  // When gx > 0 (looking RIGHT), rightScaleX increases (1 + gx * 0.18) and leftScaleX decreases (1 - gx * 0.14).
-  // When gx < 0 (looking LEFT), leftScaleX increases (1 + |gx| * 0.18) and rightScaleX decreases (1 - |gx| * 0.14).
-  const leftScaleX = 1 - gx * 0.16;
-  const rightScaleX = 1 + gx * 0.16;
+  // Explicit 3D perspective: near eye grows up to +20%, far eye shrinks slightly
+  const leftScaleX = gx < 0 ? 1 + Math.abs(gx) * 0.20 : 1 - gx * 0.14;
+  const rightScaleX = gx > 0 ? 1 + gx * 0.20 : 1 - Math.abs(gx) * 0.14;
   const verticalScale = 1 - gy * 0.07;
 
   const breath = 1 + Math.sin(time * 0.0022) * 0.01;
@@ -927,8 +955,8 @@ function renderMorphingClock(time, rawP) {
   const gazeReturn = 1 - easeInOutCubic(clamp01(rawP / 0.30));
   const curLookX = state.lookX * gazeReturn;
   const curLookY = state.lookY * gazeReturn;
-  const leftScaleX = 1 - curLookX * 0.16;
-  const rightScaleX = 1 + curLookX * 0.16;
+  const leftScaleX = curLookX < 0 ? 1 + Math.abs(curLookX) * 0.20 : 1 - curLookX * 0.14;
+  const rightScaleX = curLookX > 0 ? 1 + curLookX * 0.20 : 1 - Math.abs(curLookX) * 0.14;
 
   const eyeLeftX = cx - halfSpan + curLookX * (baseSize * 0.46);
   const eyeRightX = cx + halfSpan + curLookX * (baseSize * 0.46);
@@ -1308,7 +1336,6 @@ canvas.addEventListener("click", (e) => {
   }
 });
 
-// Double-tap top-left invisible corner to open Settings
 let lastCornerTap = 0;
 const secretCorner = document.getElementById("secretCorner");
 const settingsModal = document.getElementById("settingsModal");

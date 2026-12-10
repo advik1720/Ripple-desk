@@ -12,7 +12,7 @@
 <body>
   <canvas id="rippleCanvas"></canvas>
 
-  <!-- Hidden low-res video & canvas for lightweight motion tracking -->
+  <!-- Camera Video & Motion Grid -->
   <video id="camVideo" autoplay playsinline muted style="display:none;"></video>
   <canvas id="motionCanvas" width="64" height="48" style="display:none;"></canvas>
 
@@ -49,6 +49,10 @@
           <div class="cam-debug-row">
             <span>Debug Gaze X / Y:</span>
             <strong id="gazeDebugVal">0.00 , 0.00</strong>
+          </div>
+          <div class="cam-debug-row">
+            <span>Motion Score:</span>
+            <strong id="motionScoreVal">0</strong>
           </div>
         </div>
       </div>

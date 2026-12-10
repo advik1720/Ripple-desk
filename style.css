@@ -209,6 +209,7 @@ html, body {
   color: #80deea;
   opacity: 0.85;
   margin-top: 7px;
+  word-break: break-word;
 }
 
 .cam-debug-row {
