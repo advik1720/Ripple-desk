@@ -4,19 +4,19 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#000000" />
-  <title>Ripple - Desk Companion v4</title>
-  <link rel="stylesheet" href="style.css?v=4" />
+  <title>Ripple - Desk Companion v5</title>
+  <link rel="stylesheet" href="style.css?v=5" />
 </head>
 <body>
   <canvas id="rippleCanvas"></canvas>
 
-  <!-- Subtle top-right camera status pill (visible only when camera is ON) -->
+  <!-- Subtle top-left camera status pill (visible only when camera is ON) -->
   <div id="camPill" class="cam-pill hidden">
     <span class="cam-dot"></span>
     <span id="camPillText">CAM ON</span>
   </div>
 
-  <!-- Minimal top-right test trigger chip so you don't even have to guess double-tap -->
+  <!-- Minimal top-right test trigger chip -->
   <button id="quickMenuBtn" class="quick-menu-btn" type="button">⚙ Controls</button>
 
   <!-- Camera & Motion hidden elements -->
@@ -35,18 +35,22 @@
   <div id="settingsModal" class="settings-modal hidden">
     <div class="settings-card">
       <div class="settings-header">
-        <h2>Ripple Controls (Phase 2 v4)</h2>
+        <h2>Ripple Controls (Phase 2 v5)</h2>
         <button id="closeSettings" class="icon-btn" type="button">✕</button>
       </div>
 
       <div class="settings-section">
-        <label class="section-label">1. Front Camera Motion Tracking</label>
+        <label class="section-label">1. Front Camera Tracking & Distance Squeeze</label>
         <div class="cam-box">
           <button id="btnToggleCam" class="cam-btn" type="button">📷 Start Front Camera</button>
           <p id="camStatusText" class="cam-status">Status: Off</p>
           <div class="debug-line">
             <span>Gaze X / Y:</span>
             <strong id="gazeDebugText">0.00 , 0.00</strong>
+          </div>
+          <div class="debug-line">
+            <span>Proximity Squeeze:</span>
+            <strong id="squeezeDebugText">1.00x</strong>
           </div>
           <div class="debug-line">
             <span>Motion Pixels:</span>
@@ -56,11 +60,14 @@
       </div>
 
       <div class="settings-section">
-        <label class="section-label">2. Test Side Gaze & Eye Size</label>
+        <label class="section-label">2. Test Side & Vertical Gaze</label>
         <div class="btn-grid">
-          <button id="btnLookLeft" class="pill-btn" type="button">← Left (Left Eye Big)</button>
-          <button id="btnLookCenter" class="pill-btn" type="button">● Center (Equal)</button>
-          <button id="btnLookRight" class="pill-btn" type="button">Right (Right Eye Big) →</button>
+          <button id="btnLookLeft" class="pill-btn" type="button">← Left</button>
+          <button id="btnLookCenter" class="pill-btn" type="button">● Center</button>
+          <button id="btnLookRight" class="pill-btn" type="button">Right →</button>
+          <button id="btnLookUp" class="pill-btn" type="button">↑ Up</button>
+          <button id="btnLookDown" class="pill-btn" type="button">↓ Down</button>
+          <button id="btnTestNear" class="pill-btn" type="button">Near Squeeze</button>
         </div>
       </div>
 
@@ -77,11 +84,11 @@
       </div>
 
       <div class="settings-section">
-        <label class="section-label">4. Clock & Alerts</label>
+        <label class="section-label">4. Clock & Continuous Alarm (12s)</label>
         <div class="btn-grid">
           <button id="btnMorphClock" class="pill-btn accent" type="button">Morph Clock</button>
-          <button id="btnTestAlarm" class="pill-btn warn" type="button">Test Alarm !</button>
-          <button id="btnTestReminder" class="pill-btn accent" type="button">Test Reminder 🔔</button>
+          <button id="btnTestAlarm" class="pill-btn warn" type="button">Alarm (12s Loop)</button>
+          <button id="btnTestReminder" class="pill-btn accent" type="button">Reminder (12s)</button>
         </div>
       </div>
 
@@ -91,6 +98,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=4"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>

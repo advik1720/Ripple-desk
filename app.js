@@ -1,11 +1,8 @@
 /**
- * Ripple - Phase 2 v4 (Self-Contained, Cache-Busted, Reliable Camera + Clear Side-Eye Perspective)
- * - Uses pointerdown/click on canvas for instant touch response (works on all touchscreens)
- * - Clear directional eye perspective:
- *   * Touch / Look RIGHT => Right eye becomes noticeably bigger (+26%) & shifts right
- *   * Touch / Look LEFT  => Left eye becomes noticeably bigger (+26%) & shifts left
- *   * Center => Both eyes strictly equal (1.00x)
- * - 5.5 minute (330,000 ms) auto-sleep + Excited greeting on return/motion
+ * Ripple - Phase 2 v5
+ * - Distance/Proximity Squeeze: eyes subtly squint/squeeze when you move close to the camera
+ * - Improved Vertical (Up/Down) tracking & gaze sensitivity
+ * - Continuous 12-second repeating EMO Alarm/Reminder sound loop + stopAlarm() hook for voice control
  */
 
 const canvas = document.getElementById("rippleCanvas");
@@ -21,6 +18,7 @@ const closeSettings = document.getElementById("closeSettings");
 const btnToggleCam = document.getElementById("btnToggleCam");
 const camStatusText = document.getElementById("camStatusText");
 const gazeDebugText = document.getElementById("gazeDebugText");
+const squeezeDebugText = document.getElementById("squeezeDebugText");
 const motionDebugText = document.getElementById("motionDebugText");
 const camPill = document.getElementById("camPill");
 const camPillText = document.getElementById("camPillText");
@@ -28,6 +26,7 @@ const camPillText = document.getElementById("camPillText");
 const CYAN = "#00E5FF";
 const GLOW_BLUR = 7;
 const SLEEP_TIMEOUT_MS = 330000; // 5.5 minutes
+const ALERT_DURATION_MS = 12000; // 12 seconds continuous alert
 
 const state = {
   width: 0,
@@ -42,7 +41,7 @@ const state = {
   expression: "normal", // 'normal' | 'excited' | 'happy' | 'reading' | 'music' | 'sleepy'
   expressionTimer: 0,
 
-  // Gaze: -1 = Left side of screen, 0 = Center, +1 = Right side of screen
+  // Gaze (-1 = Left, 0 = Center, +1 = Right; Y: -1 = Up, +1 = Down)
   lookX: 0,
   lookY: 0,
   velX: 0,
@@ -50,6 +49,10 @@ const state = {
   targetLookX: 0,
   targetLookY: 0,
   touchHoldUntil: 0,
+
+  // Distance / Proximity Squeeze (0 = no squeeze, up to 0.34 = focused close-up squeeze)
+  proximityFactor: 0,
+  targetProximityFactor: 0,
 
   // Blinking
   blinkValue: 0,
@@ -67,19 +70,22 @@ const state = {
   lastExcitedTime: 0,
   camTrackingActiveUntil: 0,
 
+  // Continuous Alert Loop
+  alertIntervalId: null,
+  alertTimeoutId: null,
+
   // Timers
   lastFrameTime: performance.now(),
   nextGazeTime: performance.now() + 4000,
   nextClockTime: performance.now() + 28000,
   clockHoldTimer: null,
-  alertTimeout: null,
 
   autoClock: true,
   soundEnabled: true
 };
 
 // ==========================================
-// 1. AUDIO SYNTHESIZER
+// 1. AUDIO SYNTHESIZER & CONTINUOUS ALARM LOOP
 // ==========================================
 let audioCtx = null;
 
@@ -91,6 +97,29 @@ function initAudio() {
   if (audioCtx && audioCtx.state === "suspended") {
     audioCtx.resume().catch(() => {});
   }
+}
+
+function playSingleAlertBurst(type = "alarm") {
+  if (!state.soundEnabled) return;
+  initAudio();
+  if (!audioCtx) return;
+
+  const now = audioCtx.currentTime;
+  const freqs = type === "alarm" ? [980, 1240, 1480, 1120] : [760, 1020, 880, 1180];
+  freqs.forEach((f, idx) => {
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.connect(g);
+    g.connect(audioCtx.destination);
+    o.type = type === "alarm" ? "square" : "triangle";
+    const t0 = now + idx * 0.14;
+    o.frequency.setValueAtTime(f, t0);
+    o.frequency.exponentialRampToValueAtTime(f * 1.12, t0 + 0.09);
+    g.gain.setValueAtTime(0.07, t0);
+    g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.11);
+    o.start(t0);
+    o.stop(t0 + 0.12);
+  });
 }
 
 function playSound(type) {
@@ -139,24 +168,44 @@ function playSound(type) {
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
     osc.start(now);
     osc.stop(now + 0.28);
-  } else if (type === "alarm") {
-    [0, 0.18, 0.36].forEach((offset, idx) => {
-      const o = audioCtx.createOscillator();
-      const g = audioCtx.createGain();
-      o.connect(g);
-      g.connect(audioCtx.destination);
-      o.type = "square";
-      o.frequency.setValueAtTime(idx === 2 ? 1320 : 980, now + offset);
-      g.gain.setValueAtTime(0.07, now + offset);
-      g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.13);
-      o.start(now + offset);
-      o.stop(now + offset + 0.14);
-    });
   }
 }
 
+function stopActiveAlert() {
+  clearInterval(state.alertIntervalId);
+  clearTimeout(state.alertTimeoutId);
+  state.alertIntervalId = null;
+  state.alertTimeoutId = null;
+  if (state.mode === "alarm" || state.mode === "reminder") {
+    state.mode = "eyes";
+    state.expression = "happy";
+    state.expressionTimer = performance.now() + 1800;
+  }
+}
+// Exposed so Phase 3 voice commands ("Hey Ripple, stop alarm") can call it directly
+window.stopRippleAlert = stopActiveAlert;
+
+function triggerAlert(type, durationMs = ALERT_DURATION_MS) {
+  stopActiveAlert();
+  state.morphProgress = 0;
+  state.mode = type;
+  playSingleAlertBurst(type);
+
+  // Repeat sound every 1.15 seconds continuously for 12 seconds (or until dismissed)
+  state.alertIntervalId = setInterval(() => {
+    if (state.mode === "alarm" || state.mode === "reminder") {
+      playSingleAlertBurst(type);
+    }
+  }, 1150);
+
+  state.alertTimeoutId = setTimeout(() => {
+    stopActiveAlert();
+    state.expression = "normal";
+  }, durationMs);
+}
+
 // ==========================================
-// 2. FRONT CAMERA MOTION TRACKING
+// 2. FRONT CAMERA MOTION + VERTICAL + PROXIMITY SQUEEZE
 // ==========================================
 function setCamUI(active, msg, pill = "CAM TRACK") {
   state.cameraEnabled = active;
@@ -213,7 +262,7 @@ async function startCamera() {
   state.prevFrameData = null;
   state.lastPresenceTime = performance.now();
   state.wasAway = false;
-  setCamUI(true, "Status: Active — Wave hand or move in front of camera", "CAM TRACK");
+  setCamUI(true, "Status: Active — Move hand/face Left, Right, Up, Down or Near", "CAM TRACK");
   playSound("chirp");
 }
 
@@ -224,13 +273,14 @@ function stopCamera() {
   }
   camVideo.srcObject = null;
   state.prevFrameData = null;
+  state.targetProximityFactor = 0;
   motionDebugText.textContent = "0";
   setCamUI(false, "Status: Stopped");
 }
 
 function processCameraMotion(now) {
   if (!state.cameraEnabled || !state.cameraStream) return;
-  if (now - state.lastMotionProcessTime < 85) return;
+  if (now - state.lastMotionProcessTime < 75) return;
   state.lastMotionProcessTime = now;
 
   if (camVideo.videoWidth === 0 || camVideo.videoHeight === 0) return;
@@ -250,6 +300,7 @@ function processCameraMotion(now) {
   let weight = 0;
   let changedPx = 0;
   let lumaSum = 0;
+  let minX = w, maxX = 0, minY = h, maxY = 0;
 
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
@@ -259,13 +310,16 @@ function processCameraMotion(now) {
       lumaSum += cLuma;
 
       const diff = Math.abs(cLuma - pLuma);
-      if (diff > 15) {
-        // Mirror X so moving to screen RIGHT maps to +X
-        const sx = w - 1 - x;
+      if (diff > 13) {
+        const sx = w - 1 - x; // Mirrored X so screen right => +X
         sumX += sx * diff;
         sumY += y * diff;
         weight += diff;
         changedPx++;
+        if (sx < minX) minX = sx;
+        if (sx > maxX) maxX = sx;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
       }
     }
   }
@@ -276,6 +330,7 @@ function processCameraMotion(now) {
   const avgLuma = lumaSum / (w * h);
   if (avgLuma < 10 || now - state.lastPresenceTime > SLEEP_TIMEOUT_MS) {
     state.wasAway = true;
+    state.targetProximityFactor = 0;
     camPillText.textContent = "CAM SLEEP";
     if (state.mode === "eyes" && state.expression === "normal") {
       state.expression = "sleepy";
@@ -285,11 +340,19 @@ function processCameraMotion(now) {
 
   camPillText.textContent = "CAM TRACK";
 
-  if (weight > 600 || changedPx > 24) {
+  if (weight > 450 || changedPx > 18) {
     const cx = weight > 0 ? sumX / weight : w / 2;
     const cy = weight > 0 ? sumY / weight : h / 2;
-    const nx = ((cx / w) - 0.5) * 2.3;
-    const ny = ((cy / h) - 0.5) * 1.6;
+
+    // Enhanced horizontal & vertical sensitivity for smooth Up/Down/Left/Right tracking
+    const nx = ((cx / w) - 0.5) * 2.4;
+    const ny = ((cy / h) - 0.5) * 2.35;
+
+    // Estimate distance/closeness from bounding spread of active motion pixels
+    const spreadW = Math.max(0, (maxX - minX) / w);
+    const spreadH = Math.max(0, (maxY - minY) / h);
+    const closeness = Math.min(1, Math.max(0, ((spreadW + spreadH) * 0.5 - 0.25) / 0.55));
+    state.targetProximityFactor = closeness * 0.32;
 
     if (state.wasAway || state.expression === "sleepy") {
       state.wasAway = false;
@@ -311,7 +374,7 @@ function processCameraMotion(now) {
 
     if (state.touchHoldUntil === 0 && state.mode === "eyes") {
       state.targetLookX = Math.max(-1, Math.min(1, nx));
-      state.targetLookY = Math.max(-0.85, Math.min(0.85, ny));
+      state.targetLookY = Math.max(-1, Math.min(1, ny));
       state.camTrackingActiveUntil = now + 2200;
       state.nextGazeTime = now + 4000;
     }
@@ -319,6 +382,7 @@ function processCameraMotion(now) {
     state.camTrackingActiveUntil = 0;
     state.targetLookX = 0;
     state.targetLookY = 0;
+    state.targetProximityFactor = 0;
   }
 }
 
@@ -378,16 +442,21 @@ function easeOutBack(t) {
   return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
 }
 
-function drawSquircleEye(cx, cy, w, h, radius, pinch = 0, skewY = 0) {
+/**
+ * Draws an EMO-style squircle eye with liquid pinch & distance-based top/bottom squeeze
+ */
+function drawSquircleEye(cx, cy, w, h, radius, pinch = 0, skewY = 0, squeeze = 0) {
   ctx.save();
   ctx.translate(cx, cy);
   if (skewY !== 0) {
     ctx.transform(1, skewY, 0, 1, 0, 0);
   }
 
+  // Distance squeeze gently narrows vertical height & rounds corners like focusing up-close
+  const effH = h * (1 - squeeze * 0.42);
   const hw = w / 2;
-  const hh = h / 2;
-  const r = Math.min(radius, hw, hh);
+  const hh = effH / 2;
+  const r = Math.min(radius + squeeze * 18, hw, hh);
   const p = pinch * hh * 0.45;
 
   ctx.beginPath();
@@ -548,7 +617,7 @@ function drawCrispAmPm(ampm, x, y, w, h, alpha = 1) {
 }
 
 // ==========================================
-// 5. EXPRESSIONS & SIDE PERSPECTIVE RENDERER
+// 5. EXPRESSIONS, SIDE PERSPECTIVE & SQUEEZE RENDERER
 // ==========================================
 function renderEyes(time) {
   const cx = state.width / 2;
@@ -557,26 +626,25 @@ function renderEyes(time) {
   const baseSize = Math.min(state.height * 0.44, state.width * 0.23, 195);
   const baseGap = baseSize * 0.34;
 
-  // gx < 0 => looking LEFT (screen-left) => Left eye is bigger
-  // gx > 0 => looking RIGHT (screen-right) => Right eye is bigger
   const gx = state.lookX;
   const gy = state.lookY;
 
+  // Wider vertical travel range so Up/Down motion feels lively & clear
   const offsetX = gx * (baseSize * 0.48);
-  const offsetY = gy * (baseSize * 0.26);
+  const offsetY = gy * (baseSize * 0.38);
 
-  // Clear directional perspective: near eye grows up to +26%, far eye shrinks slightly
   const leftScaleX = gx < 0 ? 1 + Math.abs(gx) * 0.26 : 1 - gx * 0.14;
   const rightScaleX = gx > 0 ? 1 + gx * 0.26 : 1 - Math.abs(gx) * 0.14;
-  const verticalScale = 1 - gy * 0.08;
+  const verticalScale = 1 - gy * 0.1;
 
   const breath = 1 + Math.sin(time * 0.0022) * 0.01;
+  const squeeze = state.proximityFactor;
 
   let shakeX = 0;
   let shakeY = 0;
   if (state.mode === "alarm" || state.mode === "reminder") {
-    shakeX = Math.sin(time * 0.06) * 7;
-    shakeY = Math.cos(time * 0.05) * 3;
+    shakeX = Math.sin(time * 0.065) * 7.5;
+    shakeY = Math.cos(time * 0.055) * 3.5;
   }
 
   const halfSpan = (baseSize + baseGap) / 2;
@@ -652,8 +720,8 @@ function renderEyes(time) {
     const rw = baseSize * pulse * rightScaleX;
     const rh = baseSize * pulse * 1.06 * rightScaleX;
 
-    drawSquircleEye(leftCenterX, eyesCenterY - bounce, ew, eh, ew * 0.34);
-    drawSquircleEye(rightCenterX, eyesCenterY - bounce, rw, rh, rw * 0.34);
+    drawSquircleEye(leftCenterX, eyesCenterY - bounce, ew, eh, ew * 0.34, 0, 0, squeeze * 0.5);
+    drawSquircleEye(rightCenterX, eyesCenterY - bounce, rw, rh, rw * 0.34, 0, 0, squeeze * 0.5);
 
     ctx.fillStyle = "#000000";
     ctx.shadowBlur = 0;
@@ -674,8 +742,8 @@ function renderEyes(time) {
     const rh = baseSize * 0.66 * openRatio;
     const eyeY = eyesCenterY - baseSize * 0.14;
 
-    drawSquircleEye(leftCenterX + scanX, eyeY, rw, rh, rw * 0.26, 0, 0.06);
-    drawSquircleEye(rightCenterX + scanX, eyeY, rw, rh, rw * 0.26, 0, -0.06);
+    drawSquircleEye(leftCenterX + scanX, eyeY, rw, rh, rw * 0.26, 0, 0.06, squeeze);
+    drawSquircleEye(rightCenterX + scanX, eyeY, rw, rh, rw * 0.26, 0, -0.06, squeeze);
 
     const bookY = eyesCenterY + baseSize * 0.46;
     const pageW = baseSize * 0.56;
@@ -715,8 +783,8 @@ function renderEyes(time) {
     const mh = baseSize * 0.84;
     const span = (mw + baseSize * 0.3) / 2;
 
-    drawSquircleEye(-span, 8, mw, mh, mw * 0.28);
-    drawSquircleEye(span, 8, mw, mh, mw * 0.28);
+    drawSquircleEye(-span, 8, mw, mh, mw * 0.28, 0, 0, squeeze);
+    drawSquircleEye(span, 8, mw, mh, mw * 0.28, 0, 0, squeeze);
 
     ctx.strokeStyle = "#000000";
     ctx.shadowBlur = 0;
@@ -773,8 +841,8 @@ function renderEyes(time) {
     const rw = baseSize * rightScaleX * breath;
     const rh = baseSize * rightScaleX * verticalScale * openRatio * breath;
 
-    drawSquircleEye(leftCenterX, eyesCenterY, lw, lh, lw * 0.28);
-    drawSquircleEye(rightCenterX, eyesCenterY, rw, rh, rw * 0.28);
+    drawSquircleEye(leftCenterX, eyesCenterY, lw, lh, lw * 0.28, 0, 0, squeeze);
+    drawSquircleEye(rightCenterX, eyesCenterY, rw, rh, rw * 0.28, 0, 0, squeeze);
   }
 
   ctx.restore();
@@ -838,7 +906,7 @@ function renderMorphingClock(time, rawP) {
 
   const eyeLeftX = cx - halfSpan + curLookX * (baseSize * 0.48);
   const eyeRightX = cx + halfSpan + curLookX * (baseSize * 0.48);
-  const eyeY = cy + curLookY * (baseSize * 0.26);
+  const eyeY = cy + curLookY * (baseSize * 0.38);
 
   const digitX = [
     startX,
@@ -1009,17 +1077,6 @@ function triggerTemporaryExpression(expr, durationMs = 2400) {
   state.expressionTimer = performance.now() + durationMs;
 }
 
-function triggerAlert(type, durationMs = 4500) {
-  clearTimeout(state.alertTimeout);
-  state.morphProgress = 0;
-  state.mode = type;
-  playSound("alarm");
-  state.alertTimeout = setTimeout(() => {
-    state.mode = "eyes";
-    state.expression = "normal";
-  }, durationMs);
-}
-
 function updateLoop(time) {
   const dt = Math.min((time - state.lastFrameTime) / 1000, 0.05);
   state.lastFrameTime = time;
@@ -1055,6 +1112,7 @@ function updateLoop(time) {
     state.touchHoldUntil = 0;
     state.targetLookX = 0;
     state.targetLookY = 0;
+    state.targetProximityFactor = 0;
     state.nextGazeTime = time + 3500;
   }
 
@@ -1068,9 +1126,10 @@ function updateLoop(time) {
     if (r < 0.6) {
       state.targetLookX = 0;
       state.targetLookY = 0;
+      state.targetProximityFactor = 0;
     } else {
       state.targetLookX = (Math.random() - 0.5) * 1.7;
-      state.targetLookY = (Math.random() - 0.5) * 0.9;
+      state.targetLookY = (Math.random() - 0.5) * 1.3;
     }
     state.nextGazeTime = time + 3500 + Math.random() * 4000;
   }
@@ -1084,6 +1143,9 @@ function updateLoop(time) {
   state.lookX += state.velX * dt;
   state.lookY += state.velY * dt;
 
+  // Smooth proximity squeeze interpolation
+  state.proximityFactor = lerp(state.proximityFactor, state.targetProximityFactor, Math.min(1, dt * 8));
+
   if (state.targetLookX === 0 && Math.abs(state.lookX) < 0.0005 && Math.abs(state.velX) < 0.002) {
     state.lookX = 0;
     state.velX = 0;
@@ -1094,6 +1156,7 @@ function updateLoop(time) {
   }
 
   gazeDebugText.textContent = `${state.lookX.toFixed(2)} , ${state.lookY.toFixed(2)}`;
+  squeezeDebugText.textContent = `${(1 - state.proximityFactor * 0.42).toFixed(2)}x`;
 
   if (state.expression !== "normal" && state.expressionTimer > 0 && time >= state.expressionTimer) {
     state.expression = "normal";
@@ -1138,9 +1201,7 @@ canvas.addEventListener("pointerdown", (e) => {
   state.lastPresenceTime = performance.now();
 
   if (state.mode === "alarm" || state.mode === "reminder") {
-    clearTimeout(state.alertTimeout);
-    state.mode = "eyes";
-    triggerTemporaryExpression("happy", 1800);
+    stopActiveAlert();
     playSound("chirp");
     return;
   }
@@ -1159,13 +1220,13 @@ canvas.addEventListener("pointerdown", (e) => {
   if (Math.abs(normX) < 0.25 && Math.abs(normY) < 0.25) {
     state.targetLookX = 0;
     state.targetLookY = 0;
+    state.targetProximityFactor = 0;
     state.touchHoldUntil = 0;
     triggerTemporaryExpression("excited", 2200);
     playSound("excited");
   } else {
-    // Look smoothly toward the tapped side (Left => -X, Right => +X) for 2 seconds
     state.targetLookX = Math.max(-1, Math.min(1, normX * 1.15));
-    state.targetLookY = Math.max(-0.85, Math.min(0.85, normY));
+    state.targetLookY = Math.max(-1, Math.min(1, normY * 1.15));
     state.touchHoldUntil = performance.now() + 2000;
     state.nextGazeTime = performance.now() + 6000;
     playSound("chirp");
@@ -1212,7 +1273,39 @@ btnLookCenter.addEventListener("click", () => {
   state.expression = "normal";
   state.targetLookX = 0;
   state.targetLookY = 0;
+  state.targetProximityFactor = 0;
   state.touchHoldUntil = 0;
+  settingsModal.classList.add("hidden");
+});
+
+btnLookUp.addEventListener("click", () => {
+  state.mode = "eyes";
+  state.morphProgress = 0;
+  state.expression = "normal";
+  state.targetLookX = 0;
+  state.targetLookY = -0.92;
+  state.touchHoldUntil = performance.now() + 3500;
+  settingsModal.classList.add("hidden");
+});
+
+btnLookDown.addEventListener("click", () => {
+  state.mode = "eyes";
+  state.morphProgress = 0;
+  state.expression = "normal";
+  state.targetLookX = 0;
+  state.targetLookY = 0.92;
+  state.touchHoldUntil = performance.now() + 3500;
+  settingsModal.classList.add("hidden");
+});
+
+btnTestNear.addEventListener("click", () => {
+  state.mode = "eyes";
+  state.morphProgress = 0;
+  state.expression = "normal";
+  state.targetLookX = 0;
+  state.targetLookY = 0;
+  state.targetProximityFactor = 0.32;
+  state.touchHoldUntil = performance.now() + 3500;
   settingsModal.classList.add("hidden");
 });
 
@@ -1235,12 +1328,12 @@ btnMorphClock.addEventListener("click", () => {
 
 btnTestAlarm.addEventListener("click", () => {
   settingsModal.classList.add("hidden");
-  triggerAlert("alarm", 5000);
+  triggerAlert("alarm", ALERT_DURATION_MS);
 });
 
 btnTestReminder.addEventListener("click", () => {
   settingsModal.classList.add("hidden");
-  triggerAlert("reminder", 5000);
+  triggerAlert("reminder", ALERT_DURATION_MS);
 });
 
 btnFullscreen.addEventListener("click", async () => {
