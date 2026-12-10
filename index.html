@@ -16,6 +16,13 @@
   <video id="camVideo" autoplay playsinline muted style="display:none;"></video>
   <canvas id="motionCanvas" width="64" height="48" style="display:none;"></canvas>
 
+  <!-- Subtle Floating Camera Pill (Only when Camera is ON) -->
+  <div id="camBadge" class="cam-badge hidden">
+    <span class="cam-dot"></span>
+    <span id="camBadgeLabel">CAM ON</span>
+  </div>
+
+  <!-- Portrait Mode Overlay -->
   <div id="rotateOverlay" class="rotate-overlay">
     <div class="rotate-box">
       <div class="rotate-icon">📱↻</div>
@@ -23,13 +30,27 @@
     </div>
   </div>
 
+  <!-- Invisible Top-Left Double-Tap Zone -->
   <div id="secretCorner" title="Double tap for settings"></div>
 
+  <!-- Hidden Minimal Glass Settings Modal -->
   <div id="settingsModal" class="settings-modal hidden">
     <div class="settings-card">
       <div class="settings-header">
         <h2>Ripple Controls (Phase 2)</h2>
         <button id="closeSettings" class="icon-btn">✕</button>
+      </div>
+
+      <div class="settings-section">
+        <label class="section-label">Front Camera Motion Tracking</label>
+        <div class="cam-control-box">
+          <button id="btnToggleCam" class="cam-action-btn">📷 Enable Front Camera</button>
+          <p id="camStatusText" class="sub-hint">Off — Tap above to request camera permission</p>
+          <div class="cam-debug-row">
+            <span>Debug Gaze X / Y:</span>
+            <strong id="gazeDebugVal">0.00 , 0.00</strong>
+          </div>
+        </div>
       </div>
 
       <div class="settings-section">
@@ -48,32 +69,24 @@
       </div>
 
       <div class="settings-section">
-        <label class="section-label">Test Actions & Alerts</label>
+        <label class="section-label">Test Direction & Alerts</label>
         <div class="btn-grid">
-          <button id="btnMorphClock" class="pill-btn accent">Morph to Clock (5s)</button>
+          <button id="btnLookLeft" class="pill-btn">← Look Left</button>
+          <button id="btnLookCenter" class="pill-btn">● Center</button>
+          <button id="btnLookRight" class="pill-btn">Look Right →</button>
+          <button id="btnMorphClock" class="pill-btn accent">Morph Clock (5s)</button>
           <button id="btnTestAlarm" class="pill-btn warn">Test Alarm !</button>
           <button id="btnTestReminder" class="pill-btn accent">Test Reminder 🔔</button>
-          <button id="btnLookLeft" class="pill-btn">Look Left</button>
-          <button id="btnLookRight" class="pill-btn">Look Right</button>
-          <button id="btnLookCenter" class="pill-btn">Look Center</button>
         </div>
       </div>
 
       <div class="settings-section row-between">
-        <div>
-          <span>Front Camera Eye-Tracking</span>
-          <small id="camStatusText" class="sub-hint">Off (Tap toggle to enable)</small>
-        </div>
-        <input type="checkbox" id="toggleCamera" />
-      </div>
-
-      <div class="settings-section row-between">
-        <span>Auto Clock Morph (Every ~35s)</span>
+        <span>Auto Clock Morph</span>
         <input type="checkbox" id="toggleAutoClock" checked />
       </div>
 
       <div class="settings-section row-between">
-        <span>Sound Effects (Chirp / Excited / Beep)</span>
+        <span>Sound Effects (Chirp / Excited)</span>
         <input type="checkbox" id="toggleSound" checked />
       </div>
 

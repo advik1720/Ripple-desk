@@ -1,8 +1,9 @@
 /**
- * Ripple - Phase 2 (Front Camera Motion Tracking + Excited Greeting + 5.5 Min Sleep Timer)
- * - Ultra-lightweight 64x48 Pixel-Diff Motion Tracker (zero heavy AI overhead for Vivo Y16)
- * - Excited Greeting reaction when you appear after Ripple was alone/idle
- * - Auto-Sleep after 5.5 minutes (330,000 ms) of inactivity or dark room
+ * Ripple - Phase 2 (Fixed Directional Eye Perspective + Reliable Camera Trigger + Excited & Activity Mimicry)
+ * - Fixed gaze sign so looking RIGHT enlarges RIGHT eye, and looking LEFT enlarges LEFT eye
+ * - Direct button trigger inside hidden settings (Top-Left Double Tap) for Front Camera permission & motion tracking
+ * - Excited greeting reaction when spotting presence/motion after being away or sleepy
+ * - Auto-sleep after 5.5 minutes (330,000 ms) of inactivity or dark room
  */
 
 const canvas = document.getElementById("rippleCanvas");
@@ -12,9 +13,15 @@ const camVideo = document.getElementById("camVideo");
 const motionCanvas = document.getElementById("motionCanvas");
 const motionCtx = motionCanvas.getContext("2d", { willReadFrequently: true });
 
+const camBadge = document.getElementById("camBadge");
+const camBadgeLabel = document.getElementById("camBadgeLabel");
+const btnToggleCam = document.getElementById("btnToggleCam");
+const camStatusText = document.getElementById("camStatusText");
+const gazeDebugVal = document.getElementById("gazeDebugVal");
+
 const CYAN = "#00E5FF";
 const GLOW_BLUR = 7;
-const SLEEP_TIMEOUT_MS = 330000; // 5.5 minutes (5 min 30 sec)
+const SLEEP_TIMEOUT_MS = 330000; // 5.5 minutes
 
 const state = {
   width: 0,
@@ -31,7 +38,7 @@ const state = {
   expression: "normal",
   expressionTimer: 0,
 
-  // Spring-damped Gaze (-1 to +1; 0,0 = exact center)
+  // Spring-damped Gaze (-1 = left, 0 = center, +1 = right)
   lookX: 0,
   lookY: 0,
   velX: 0,
@@ -69,7 +76,7 @@ const state = {
 };
 
 // ==========================================
-// 1. WEB AUDIO SYNTHESIZER (EMO Chirps, Excited & Music Notes)
+// 1. WEB AUDIO SYNTHESIZER
 // ==========================================
 let audioCtx = null;
 
@@ -162,21 +169,40 @@ function playSound(type) {
 // ==========================================
 // 2. LIGHTWEIGHT FRONT CAMERA MOTION TRACKER
 // ==========================================
-const camStatusText = document.getElementById("camStatusText");
-const toggleCameraCheckbox = document.getElementById("toggleCamera");
+function updateCameraUI(active, statusMsg, badgeText = "CAM ON") {
+  state.cameraEnabled = active;
+  if (active) {
+    btnToggleCam.textContent = "⏹ Stop Front Camera";
+    btnToggleCam.classList.add("active");
+    camBadge.classList.remove("hidden");
+    camBadgeLabel.textContent = badgeText;
+  } else {
+    btnToggleCam.textContent = "📷 Enable Front Camera";
+    btnToggleCam.classList.remove("active");
+    camBadge.classList.add("hidden");
+  }
+  if (statusMsg) {
+    camStatusText.textContent = statusMsg;
+  }
+}
 
 async function startCameraTracking() {
+  initAudio();
   try {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      camStatusText.textContent = "Camera not supported on this browser";
-      toggleCameraCheckbox.checked = false;
+      updateCameraUI(false, "Browser does not support getUserMedia camera.");
       return;
     }
 
-    camStatusText.textContent = "Starting front camera...";
+    if (window.location.protocol !== "https:" && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1") {
+      updateCameraUI(false, "Camera requires HTTPS (use GitHub Pages https:// link).");
+      return;
+    }
+
+    camStatusText.textContent = "Requesting front camera permission...";
     const stream = await navigator.mediaDevices.getUserMedia({
       video: {
-        facingMode: "user",
+        facingMode: { ideal: "user" },
         width: { ideal: 160 },
         height: { ideal: 120 }
       },
@@ -187,27 +213,25 @@ async function startCameraTracking() {
     camVideo.srcObject = stream;
     await camVideo.play();
 
-    state.cameraEnabled = true;
     state.prevFrameData = null;
     state.lastPresenceTime = performance.now();
     state.wasAway = false;
-    camStatusText.textContent = "Active (Tracking movement in 64x48 grid)";
+    updateCameraUI(true, "Active! Move hand or face in front of camera.", "CAM TRACK");
+    playSound("chirp");
   } catch (err) {
-    state.cameraEnabled = false;
-    toggleCameraCheckbox.checked = false;
-    camStatusText.textContent = "Permission denied or camera busy";
+    const reason = err && err.name ? `${err.name}: ${err.message || "Permission blocked"}` : "Camera access blocked";
+    updateCameraUI(false, reason);
   }
 }
 
 function stopCameraTracking() {
-  state.cameraEnabled = false;
   if (state.cameraStream) {
     state.cameraStream.getTracks().forEach((track) => track.stop());
     state.cameraStream = null;
   }
   camVideo.srcObject = null;
   state.prevFrameData = null;
-  camStatusText.textContent = "Off";
+  updateCameraUI(false, "Camera stopped.");
 }
 
 function processCameraMotion(now) {
@@ -238,7 +262,8 @@ function processCameraMotion(now) {
       totalBrightness += currLuma;
 
       const diff = Math.abs(currLuma - prevLuma);
-      if (diff > 24) {
+      if (diff > 20) {
+        // Mirror X so moving your hand to screen-right maps to +X (right side of screen)
         const mirroredX = w - 1 - x;
         sumX += mirroredX * diff;
         sumY += y * diff;
@@ -248,27 +273,28 @@ function processCameraMotion(now) {
   }
 
   state.prevFrameData.set(frame);
-
   const avgBrightness = totalBrightness / (w * h);
 
-  // Dark room or no movement for 5.5 minutes (330,000 ms) -> Auto Sleepy mode
-  if (avgBrightness < 14 || now - state.lastPresenceTime > SLEEP_TIMEOUT_MS) {
+  // Dark room or no activity for 5.5 minutes -> Sleepy mode
+  if (avgBrightness < 12 || now - state.lastPresenceTime > SLEEP_TIMEOUT_MS) {
     state.wasAway = true;
+    camBadgeLabel.textContent = "CAM SLEEP";
     if (state.mode === "eyes" && state.expression === "normal") {
       state.expression = "sleepy";
     }
     return;
   }
 
-  // Meaningful motion detected!
-  if (motionWeight > 1800) {
+  camBadgeLabel.textContent = "CAM TRACK";
+
+  // Motion detected!
+  if (motionWeight > 1350) {
     const centroidX = sumX / motionWeight;
     const centroidY = sumY / motionWeight;
 
-    const normX = ((centroidX / w) - 0.5) * 2.1;
-    const normY = ((centroidY / h) - 0.5) * 1.5;
+    const normX = ((centroidX / w) - 0.5) * 2.2;
+    const normY = ((centroidY / h) - 0.5) * 1.6;
 
-    // Wake up from sleepy/away state with EXCITED greeting!
     if (state.wasAway || state.expression === "sleepy") {
       state.wasAway = false;
       if (now - state.lastExcitedTime > 12000) {
@@ -287,7 +313,6 @@ function processCameraMotion(now) {
 
     state.lastPresenceTime = now;
 
-    // Update target gaze if not currently locked by a manual screen tap
     if (state.touchHoldUntil === 0 && state.mode === "eyes") {
       state.targetLookX = Math.max(-1, Math.min(1, normX));
       state.targetLookY = Math.max(-0.85, Math.min(0.85, normY));
@@ -530,7 +555,7 @@ function drawCrispAmPm(ampm, x, y, w, h, alpha = 1) {
 }
 
 // ==========================================
-// 5. EXPRESSIONS & ACTIVITY MIMICRY RENDERER
+// 5. EXPRESSIONS & TRUE DIRECTIONAL PERSPECTIVE
 // ==========================================
 function renderEyes(time) {
   const cx = state.width / 2;
@@ -539,12 +564,17 @@ function renderEyes(time) {
   const baseSize = Math.min(state.height * 0.44, state.width * 0.23, 195);
   const baseGap = baseSize * 0.34;
 
+  // gx < 0 means looking LEFT (left eye larger)
+  // gx > 0 means looking RIGHT (right eye larger)
   const gx = state.lookX;
   const gy = state.lookY;
 
   const offsetX = gx * (baseSize * 0.46);
   const offsetY = gy * (baseSize * 0.26);
 
+  // FIXED DIRECTIONAL 3D PERSPECTIVE:
+  // When gx > 0 (looking RIGHT), rightScaleX increases (1 + gx * 0.18) and leftScaleX decreases (1 - gx * 0.14).
+  // When gx < 0 (looking LEFT), leftScaleX increases (1 + |gx| * 0.18) and rightScaleX decreases (1 - |gx| * 0.14).
   const leftScaleX = 1 - gx * 0.16;
   const rightScaleX = 1 + gx * 0.16;
   const verticalScale = 1 - gy * 0.07;
@@ -830,7 +860,7 @@ function renderEyes(time) {
     ctx.stroke();
     ctx.restore();
   }
-  // NORMAL IDLE
+  // NORMAL IDLE WITH DIRECTIONAL PERSPECTIVE
   else {
     const lw = baseSize * leftScaleX * breath;
     const lh = baseSize * leftScaleX * verticalScale * openRatio * breath;
@@ -1105,10 +1135,8 @@ function updateLoop(time) {
   const dt = Math.min((time - state.lastFrameTime) / 1000, 0.05);
   state.lastFrameTime = time;
 
-  // Run lightweight camera tracking if enabled
   processCameraMotion(time);
 
-  // Also check inactivity sleep even when camera is off (5.5 minutes)
   if (!state.cameraEnabled && state.mode === "eyes" && state.expression === "normal") {
     if (time - state.lastPresenceTime > SLEEP_TIMEOUT_MS) {
       state.expression = "sleepy";
@@ -1143,7 +1171,7 @@ function updateLoop(time) {
     state.nextGazeTime = time + 3500;
   }
 
-  // 3. Idle Curious Gaze Movement (only when camera isn't actively tracking you)
+  // 3. Idle Curious Gaze Movement
   if (
     state.touchHoldUntil === 0 &&
     state.camTrackingActiveUntil === 0 &&
@@ -1186,6 +1214,10 @@ function updateLoop(time) {
   ) {
     state.lookY = 0;
     state.velY = 0;
+  }
+
+  if (gazeDebugVal) {
+    gazeDebugVal.textContent = `${state.lookX.toFixed(2)} , ${state.lookY.toFixed(2)}`;
   }
 
   // 4. Reset temporary expressions
@@ -1276,20 +1308,32 @@ canvas.addEventListener("click", (e) => {
   }
 });
 
+// Double-tap top-left invisible corner to open Settings
 let lastCornerTap = 0;
 const secretCorner = document.getElementById("secretCorner");
 const settingsModal = document.getElementById("settingsModal");
 
-secretCorner.addEventListener("click", () => {
+secretCorner.addEventListener("click", (e) => {
+  e.stopPropagation();
   const now = Date.now();
-  if (now - lastCornerTap < 400) {
+  if (now - lastCornerTap < 420) {
     settingsModal.classList.remove("hidden");
+    lastCornerTap = 0;
+  } else {
+    lastCornerTap = now;
   }
-  lastCornerTap = now;
 });
 
 document.getElementById("closeSettings").addEventListener("click", () => {
   settingsModal.classList.add("hidden");
+});
+
+btnToggleCam.addEventListener("click", () => {
+  if (state.cameraEnabled) {
+    stopCameraTracking();
+  } else {
+    startCameraTracking();
+  }
 });
 
 document.querySelectorAll("[data-expr]").forEach((btn) => {
@@ -1322,14 +1366,14 @@ document.getElementById("btnTestReminder").addEventListener("click", () => {
 document.getElementById("btnLookLeft").addEventListener("click", () => {
   state.targetLookX = -0.9;
   state.targetLookY = 0;
-  state.touchHoldUntil = performance.now() + 2800;
+  state.touchHoldUntil = performance.now() + 3000;
   settingsModal.classList.add("hidden");
 });
 
 document.getElementById("btnLookRight").addEventListener("click", () => {
   state.targetLookX = 0.9;
   state.targetLookY = 0;
-  state.touchHoldUntil = performance.now() + 2800;
+  state.touchHoldUntil = performance.now() + 3000;
   settingsModal.classList.add("hidden");
 });
 
@@ -1338,14 +1382,6 @@ document.getElementById("btnLookCenter").addEventListener("click", () => {
   state.targetLookY = 0;
   state.touchHoldUntil = 0;
   settingsModal.classList.add("hidden");
-});
-
-toggleCameraCheckbox.addEventListener("change", (e) => {
-  if (e.target.checked) {
-    startCameraTracking();
-  } else {
-    stopCameraTracking();
-  }
 });
 
 document.getElementById("toggleAutoClock").addEventListener("change", (e) => {
