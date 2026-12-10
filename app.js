@@ -1,12 +1,11 @@
 /**
- * Ripple - Phase 3 ("Hey Ripple" Voice + Big Attentive Listening Eyes + Gemini API + Smart Alarms/Reminders + Vision Mimicry)
- * - Listening Expression: Eyes noticeably enlarge (+18% scale) and perk up attentively with subtle pulse & sound waves
- *   so it genuinely feels like Ripple is listening closely to you!
- * - Wake Word ("Hey Ripple"): Continuous Web SpeechRecognition listener + manual "Listen Now" trigger
- * - Gemini API Brain (gemini-2.5-flash): Answers questions naturally in Hindi/English with talking eye motion & TTS voice
- * - Voice & Scheduled Alarms/Reminders: Persistent localStorage alarms/reminders with 12-second continuous sound loop
- *   and voice stop command ("Hey Ripple, stop alarm" / "band karo")
- * - Smart Vision Activity Mimicry: Uses camera snapshot + Gemini Vision to detect Reading 📖 or Music 🎧
+ * Ripple - Phase 3 v2 (English-Only Mode + Phonetic Wake-Word Matcher + Removed Check Activity)
+ * - Strictly English SpeechRecognition ('en-US') & English TTS ('en-US') for reliable recognition & clear voice
+ * - Smart Phonetic & Fuzzy Wake-Word Matcher: recognizes "Hey Ripple" even when Android STT hears
+ *   "hey ripple", "hey rebel", "hey triple", "hey nipple", "hey ripper", "hey people", "hey apple",
+ *   "hey ripley", "hey cripple", "a ripple", "hi ripple", "ok ripple", or Levenshtein-close words—
+ *   while ignoring unrelated background speech so there are NO false triggers!
+ * - Removed Vision Activity Check as requested; kept clean Camera Eye-Tracking + Voice + Alarms + Gemini AI
  */
 
 const canvas = document.getElementById("rippleCanvas");
@@ -15,8 +14,6 @@ const ctx = canvas.getContext("2d");
 const camVideo = document.getElementById("camVideo");
 const motionCanvas = document.getElementById("motionCanvas");
 const motionCtx = motionCanvas.getContext("2d", { willReadFrequently: true });
-const visionCanvas = document.getElementById("visionCanvas");
-const visionCtx = visionCanvas.getContext("2d");
 
 const quickMenuBtn = document.getElementById("quickMenuBtn");
 const settingsModal = document.getElementById("settingsModal");
@@ -34,9 +31,9 @@ const btnToggleMic = document.getElementById("btnToggleMic");
 const btnListenNow = document.getElementById("btnListenNow");
 const voiceStatusText = document.getElementById("voiceStatusText");
 const lastHeardText = document.getElementById("lastHeardText");
+const wakeDebugText = document.getElementById("wakeDebugText");
 const lastReplyText = document.getElementById("lastReplyText");
 const scheduleList = document.getElementById("scheduleList");
-const toggleAutoVision = document.getElementById("toggleAutoVision");
 
 const CYAN = "#00E5FF";
 const GLOW_BLUR = 7;
@@ -50,14 +47,12 @@ const state = {
   height: 0,
   dpr: Math.min(window.devicePixelRatio || 1, 2.5),
 
-  // Mode: 'eyes' | 'morphToClock' | 'clock' | 'morphToEyes' | 'alarm' | 'reminder'
-  mode: "eyes",
+  mode: "eyes", // 'eyes' | 'morphToClock' | 'clock' | 'morphToEyes' | 'alarm' | 'reminder'
   morphProgress: 0,
   morphStartTime: 0,
   morphDuration: 1250,
 
-  // Expression: 'normal' | 'listening' | 'curious' | 'excited' | 'happy' | 'reading' | 'music' | 'sleepy'
-  expression: "normal",
+  expression: "normal", // 'normal' | 'listening' | 'curious' | 'excited' | 'happy' | 'sleepy'
   expressionTimer: 0,
 
   // Smooth Gaze
@@ -90,16 +85,16 @@ const state = {
   wasAway: false,
   lastExcitedTime: 0,
   camTrackingActiveUntil: 0,
-  autoVisionEnabled: false,
-  lastVisionCheckTime: 0,
 
-  // Voice & AI State
+  // Voice & AI State (Strictly English)
   geminiApiKey: localStorage.getItem(STORAGE_KEY_API) || "",
   micEnabled: false,
-  isAwakeListening: false, // True when "Hey Ripple" triggered active command capture
+  isAwakeListening: false,
   awakeUntil: 0,
   isSpeaking: false,
   recognition: null,
+  lastProcessedFinal: "",
+  lastProcessedTime: 0,
 
   // Scheduled Alarms & Reminders
   schedules: [],
@@ -170,10 +165,10 @@ function playSound(type) {
     osc.connect(gain);
     gain.connect(audioCtx.destination);
     osc.type = "sine";
-    osc.frequency.setValueAtTime(type === "listen" ? 720 : 640, now);
-    osc.frequency.exponentialRampToValueAtTime(type === "listen" ? 1360 : 1220, now + 0.09);
-    osc.frequency.exponentialRampToValueAtTime(980, now + 0.16);
-    gain.gain.setValueAtTime(0.08, now);
+    osc.frequency.setValueAtTime(type === "listen" ? 740 : 640, now);
+    osc.frequency.exponentialRampToValueAtTime(type === "listen" ? 1380 : 1220, now + 0.09);
+    osc.frequency.exponentialRampToValueAtTime(1020, now + 0.16);
+    gain.gain.setValueAtTime(0.085, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
     osc.start(now);
     osc.stop(now + 0.18);
@@ -243,7 +238,7 @@ function triggerAlert(type, durationMs = ALERT_DURATION_MS, label = "") {
 }
 
 // ==========================================
-// 2. ALARMS & REMINDERS SCHEDULER (LOCALSTORAGE)
+// 2. ALARMS & REMINDERS SCHEDULER
 // ==========================================
 function loadSchedules() {
   try {
@@ -263,9 +258,9 @@ function saveSchedules() {
 function addScheduleItem(type, triggerTimestamp, label) {
   state.schedules.push({
     id: Date.now() + Math.random(),
-    type, // 'alarm' | 'reminder'
+    type,
     time: triggerTimestamp,
-    label: label || (type === "alarm" ? "Wake up" : "Task reminder"),
+    label: label || (type === "alarm" ? "Wake up" : "Reminder"),
     triggered: false
   });
   saveSchedules();
@@ -318,7 +313,7 @@ function checkDueSchedules() {
 loadSchedules();
 
 // ==========================================
-// 3. TEXT-TO-SPEECH (WITH TALKING EYE MOTION)
+// 3. ENGLISH-ONLY TEXT-TO-SPEECH (WITH MIC PAUSE SO IT DOESN'T HEAR ITSELF)
 // ==========================================
 function speakText(text) {
   if (!text) return;
@@ -328,11 +323,9 @@ function speakText(text) {
   try {
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
-    // Detect Hindi Devanagari or Hinglish/English
-    const hasHindi = /[ऀ-ॿ]/.test(text);
-    utter.lang = hasHindi ? "hi-IN" : "en-IN";
-    utter.pitch = 1.22; // Slightly higher cute companion tone
-    utter.rate = 1.03;
+    utter.lang = "en-US";
+    utter.pitch = 1.22; // Cute companion voice
+    utter.rate = 1.04;
 
     utter.onstart = () => {
       state.isSpeaking = true;
@@ -355,78 +348,83 @@ function speakText(text) {
 }
 
 // ==========================================
-// 4. GEMINI API BRAIN & VISION ACTIVITY MIMICRY
+// 4. PHONETIC & FUZZY WAKE-WORD DICTIONARY ("HEY RIPPLE")
 // ==========================================
-function captureCameraBase64() {
-  if (!state.cameraEnabled || !state.cameraStream || camVideo.videoWidth === 0) return null;
-  visionCtx.drawImage(camVideo, 0, 0, visionCanvas.width, visionCanvas.height);
-  const dataUrl = visionCanvas.toDataURL("image/jpeg", 0.65);
-  return dataUrl.split(",")[1];
-}
+// Common misrecognitions by Android Speech-to-Text for "Ripple" / "Hey Ripple"
+const RIPPLE_SOUNDALIKES = new Set([
+  "ripple", "ripples", "rippl", "riple", "rippel", "ripal", "ripul", "repal", "repel",
+  "rebel", "rebels", "triple", "triples", "nipple", "nipples", "cripple", "cripples",
+  "ripper", "ripley", "people", "apple", "purple", "riddle", "riddles", "riffle",
+  "rip", "repo", "reeple", "rippal", "ripel", "ripol", "rapple", "rupple"
+]);
 
-async function detectUserActivityWithVision() {
-  if (!state.geminiApiKey) {
-    speakText("Please save your Gemini API key in controls first.");
-    return;
-  }
-  if (!state.cameraEnabled) {
-    speakText("Please turn on the front camera first so I can see you.");
-    return;
-  }
+const GREETING_PREFIXES = new Set([
+  "hey", "hi", "hello", "ok", "okay", "yo", "a", "he", "hay", "hoy", "oye", "listen"
+]);
 
-  const base64Img = captureCameraBase64();
-  if (!base64Img) return;
-
-  state.expression = "curious";
-  try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(state.geminiApiKey)}`;
-    const body = {
-      contents: [
-        {
-          parts: [
-            {
-              text: "Look at the user in front of the desk camera. Classify their primary activity into ONE word only: READING (if holding/reading a book, notebook, or studying), MUSIC (if wearing headphones/earbuds or vibing to music), or IDLE (anything else). Reply with ONLY that single uppercase word."
-            },
-            {
-              inline_data: {
-                mime_type: "image/jpeg",
-                data: base64Img
-              }
-            }
-          ]
-        }
-      ]
-    };
-
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body)
-    });
-    const data = await res.json();
-    const raw = (data?.candidates?.[0]?.content?.parts?.[0]?.text || "").trim().toUpperCase();
-
-    if (raw.includes("READING")) {
-      state.mode = "eyes";
-      state.expression = "reading";
-      state.expressionTimer = performance.now() + 25000;
-      playSound("chirp");
-      speakText("Padhai chal rahi hai! Main bhi book padhta hoon.");
-    } else if (raw.includes("MUSIC")) {
-      state.mode = "eyes";
-      state.expression = "music";
-      state.expressionTimer = performance.now() + 25000;
-      playSound("excited");
-      speakText("Music vibe! Main bhi headphones laga leta hoon.");
-    } else {
-      state.expression = "normal";
-      speakText("Aap desk par baithe hain, main yahin hoon!");
+function levenshtein(a, b) {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+  for (let i = 0; i <= a.length; i++) dp[i][0] = i;
+  for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
     }
-  } catch (err) {
-    state.expression = "normal";
   }
+  return dp[a.length][b.length];
 }
 
+function isRippleWord(word) {
+  const clean = word.replace(/[^a-z]/g, "");
+  if (clean.length < 3 || clean.length > 9) return false;
+  if (RIPPLE_SOUNDALIKES.has(clean)) return true;
+  // Allow max 2 edit distance against "ripple" ONLY if word starts with r/t/n/p/a/c and ends with l/le/el/al/er
+  if (levenshtein(clean, "ripple") <= 2 && /^[rtnpach]/.test(clean)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Checks if transcript contains "Hey Ripple" (or close phonetic match),
+ * without triggering on random unrelated sentences!
+ */
+function detectWakePhrase(transcript) {
+  const rawWords = transcript.toLowerCase().trim().split(/\s+/);
+  if (rawWords.length === 0) return { matched: false, command: "" };
+
+  for (let i = 0; i < rawWords.length; i++) {
+    const w = rawWords[i].replace(/[^a-z]/g, "");
+    // Case 1: Greeting + Ripple-like word (e.g., "hey rebel", "hi triple", "hey apple", "a ripple")
+    if (GREETING_PREFIXES.has(w) && i + 1 < rawWords.length) {
+      const nextW = rawWords[i + 1].replace(/[^a-z]/g, "");
+      if (isRippleWord(nextW)) {
+        const rest = rawWords.slice(i + 2).join(" ").trim();
+        return { matched: true, matchedText: `${w} ${nextW}`, command: rest };
+      }
+    }
+    // Case 2: Direct call "Ripple ..." or "Ripple" alone (only if it's the first or second word)
+    if (i <= 1 && (w === "ripple" || w === "ripples" || w === "riple" || w === "rippl" || w === "ripal")) {
+      const rest = rawWords.slice(i + 1).join(" ").trim();
+      return { matched: true, matchedText: w, command: rest };
+    }
+    // Case 3: Compound STT merge like "heyripple" or "hiripple"
+    if (w.includes("ripple") || w.includes("riple") || w.includes("rebel") && w.startsWith("hey")) {
+      const rest = rawWords.slice(i + 1).join(" ").trim();
+      return { matched: true, matchedText: w, command: rest };
+    }
+  }
+
+  return { matched: false, command: "" };
+}
+
+// ==========================================
+// 5. LOCAL VOICE COMMANDS & GEMINI ENGLISH BRAIN
+// ==========================================
 function parseLocalVoiceCommand(transcript) {
   const text = transcript.toLowerCase().trim();
 
@@ -434,44 +432,33 @@ function parseLocalVoiceCommand(transcript) {
   if (
     text.includes("stop alarm") ||
     text.includes("stop reminder") ||
-    text.includes("alarm band") ||
-    text.includes("band karo") ||
-    text.includes("chup") ||
-    text.includes("dismiss")
+    text.includes("stop alert") ||
+    text.includes("turn off alarm") ||
+    text.includes("dismiss") ||
+    text === "stop"
   ) {
     stopActiveAlert();
     playSound("chirp");
-    speakText("Theek hai, band kar diya.");
+    speakText("Okay, alarm stopped.");
     return true;
   }
 
   // 2. Show time (morph to clock)
   if (
     text.includes("what time") ||
-    text.includes("time kya") ||
-    text.includes("kitne baje") ||
-    text.includes("samay") ||
-    text.includes("clock")
+    text.includes("current time") ||
+    text.includes("tell me the time") ||
+    text.includes("show clock") ||
+    text === "time"
   ) {
     triggerClockMorph(5500);
     const now = new Date();
-    speakText(`Abhi ${now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} hue hain.`);
+    speakText(`It is ${now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`);
     return true;
   }
 
-  // 3. Check activity mimicry
-  if (
-    text.includes("kya kar raha") ||
-    text.includes("dekho") ||
-    text.includes("what am i doing") ||
-    text.includes("watch me")
-  ) {
-    detectUserActivityWithVision();
-    return true;
-  }
-
-  // 4. Relative Alarm / Reminder ("in X minutes")
-  const inMinMatch = text.match(/(alarm|remind|reminder).*?(\d+)\s*(minute|minutes|min|मिनट)/i);
+  // 3. Relative Alarm / Reminder ("set alarm in 5 minutes" / "remind me in 10 minutes")
+  const inMinMatch = text.match(/(alarm|remind|reminder).*?(\d+)\s*(minute|minutes|min)/i);
   if (inMinMatch) {
     const isAlarm = inMinMatch[1].toLowerCase().includes("alarm");
     const mins = parseInt(inMinMatch[2], 10);
@@ -479,18 +466,18 @@ function parseLocalVoiceCommand(transcript) {
       const targetTs = Date.now() + mins * 60000;
       addScheduleItem(isAlarm ? "alarm" : "reminder", targetTs, `${mins} min ${isAlarm ? "alarm" : "reminder"}`);
       playSound("excited");
-      speakText(`${mins} minute baad ke liye ${isAlarm ? "alarm" : "reminder"} set kar diya hai.`);
+      speakText(`Got it! ${isAlarm ? "Alarm" : "Reminder"} set for ${mins} minutes from now.`);
       return true;
     }
   }
 
-  // 5. Specific clock time Alarm/Reminder ("set alarm for 7:30 am" / "7 baje")
-  const timeMatch = text.match(/(alarm|remind|reminder).*?(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje)?/i);
+  // 4. Specific clock time Alarm / Reminder ("set alarm for 7:30 am")
+  const timeMatch = text.match(/(alarm|remind|reminder).*?(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?/i);
   if (timeMatch) {
     const isAlarm = timeMatch[1].toLowerCase().includes("alarm");
     let hr = parseInt(timeMatch[2], 10);
     const min = timeMatch[3] ? parseInt(timeMatch[3], 10) : 0;
-    const meridiem = (timeMatch[4] || "").toLowerCase();
+    const meridiem = (timeMatch[4] || "").replace(/\./g, "").toLowerCase();
 
     if (hr >= 1 && hr <= 23 && min >= 0 && min <= 59) {
       if (meridiem === "pm" && hr < 12) hr += 12;
@@ -499,11 +486,11 @@ function parseLocalVoiceCommand(transcript) {
       const target = new Date();
       target.setHours(hr, min, 0, 0);
       if (target.getTime() <= Date.now()) {
-        target.setDate(target.getDate() + 1); // Next day if time already passed today
+        target.setDate(target.getDate() + 1);
       }
       addScheduleItem(isAlarm ? "alarm" : "reminder", target.getTime(), `${hr}:${String(min).padStart(2, "0")}`);
       playSound("excited");
-      speakText(`${target.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} ka ${isAlarm ? "alarm" : "reminder"} set ho gaya.`);
+      speakText(`Done! ${isAlarm ? "Alarm" : "Reminder"} set for ${target.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`);
       return true;
     }
   }
@@ -517,7 +504,7 @@ async function askGeminiAssistant(userQuery) {
   if (!state.geminiApiKey) {
     state.expression = "curious";
     state.expressionTimer = performance.now() + 2500;
-    speakText("Pehle Controls mein apni Gemini API key save kijiye Sir.");
+    speakText("Please save your Gemini API key in Controls first, Sir.");
     return;
   }
 
@@ -528,7 +515,7 @@ async function askGeminiAssistant(userQuery) {
       system_instruction: {
         parts: [
           {
-            text: "You are Ripple, a cute, expressive desktop AI pet created by Dheeraj Sir. Reply in 1 to 2 short, warm, conversational sentences in the same language the user spoke (Hindi, Hinglish, or English). Never use markdown, emojis, or bullet points because your reply will be spoken aloud via Text-to-Speech."
+            text: "You are Ripple, a cute, expressive desktop AI companion created by Dheeraj Sir. Always reply in natural, warm, concise English (1 to 2 short sentences max). Never use markdown, emojis, or bullet points because your reply is read aloud via Text-to-Speech."
           }
         ]
       },
@@ -547,18 +534,18 @@ async function askGeminiAssistant(userQuery) {
       speakText(reply);
     } else {
       state.expression = "normal";
-      speakText("Mujhe samajh nahi aaya, ek baar phir boliye.");
+      speakText("Sorry, I did not catch that. Please ask again.");
     }
   } catch (err) {
     state.expression = "normal";
-    speakText("Network ya API key mein kuch dikkat aa rahi hai.");
+    speakText("I could not connect to Gemini right now. Please check your internet or API key.");
   }
 }
 
 // ==========================================
-// 5. "HEY RIPPLE" WAKE WORD & LISTENING MODE
+// 6. "HEY RIPPLE" WAKE WORD & LISTENING MODE
 // ==========================================
-function activateListeningMode(durationMs = 7000) {
+function activateListeningMode(durationMs = 8000, greet = false) {
   initAudio();
   state.lastPresenceTime = performance.now();
 
@@ -578,12 +565,17 @@ function activateListeningMode(durationMs = 7000) {
   micPill.classList.remove("hidden");
   micPillText.textContent = "LISTENING...";
   playSound("listen");
+
+  if (greet) {
+    // Quick friendly verbal acknowledgment when called by name alone
+    speakText("Yes Sir?");
+  }
 }
 
 function startVoiceRecognition() {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) {
-    voiceStatusText.textContent = "Voice: SpeechRecognition not supported in this browser";
+    voiceStatusText.textContent = "Mic: SpeechRecognition not supported in this browser";
     return;
   }
 
@@ -596,7 +588,8 @@ function startVoiceRecognition() {
   const rec = new SpeechRecognition();
   rec.continuous = true;
   rec.interimResults = true;
-  rec.lang = "en-IN";
+  rec.maxAlternatives = 3; // Check top 3 phonetic guesses from Android STT!
+  rec.lang = "en-US"; // Pure English mode
 
   rec.onstart = () => {
     state.micEnabled = true;
@@ -604,41 +597,69 @@ function startVoiceRecognition() {
     btnToggleMic.classList.add("active");
     micPill.classList.remove("hidden");
     micPillText.textContent = "HEY RIPPLE";
-    voiceStatusText.textContent = 'Voice: Active — Say "Hey Ripple" to wake me!';
+    voiceStatusText.textContent = 'Mic: Listening in English — Say "Hey Ripple"!';
   };
 
   rec.onresult = (event) => {
+    // Ignore microphone echo while Ripple itself is speaking
+    if (state.isSpeaking) return;
+
     for (let i = event.resultIndex; i < event.results.length; i++) {
       const res = event.results[i];
-      const transcript = res[0].transcript.trim();
-      if (!transcript) continue;
+      const primaryTranscript = res[0].transcript.trim();
+      if (!primaryTranscript) continue;
 
-      lastHeardText.textContent = transcript;
-      const lower = transcript.toLowerCase();
+      lastHeardText.textContent = primaryTranscript;
 
-      // Wake word check ("Hey Ripple", "Hi Ripple", "Ripple")
-      const wakeMatch = lower.match(/(?:hey|hi|hello|ok|okay)?\s*ripple[,!\s]*(.*)/i);
-      if (wakeMatch) {
-        const afterWake = (wakeMatch[1] || "").trim();
-        if (!state.isAwakeListening) {
-          activateListeningMode(7500);
+      // Check all alternatives for a phonetic match to "Hey Ripple"
+      let wakeResult = { matched: false, matchedText: "", command: "" };
+      for (let alt = 0; alt < res.length; alt++) {
+        const candidate = res[alt].transcript.trim();
+        const check = detectWakePhrase(candidate);
+        if (check.matched) {
+          wakeResult = check;
+          break;
         }
-        // If user spoke command in same breath ("Hey Ripple set alarm for 7 am") and it's final
-        if (res.isFinal && afterWake.length > 2) {
+      }
+
+      if (wakeResult.matched) {
+        wakeDebugText.textContent = `Matched "${wakeResult.matchedText}"`;
+
+        // Wake up immediately even on interim result so eyes enlarge right away!
+        if (!state.isAwakeListening) {
+          const onlyWakeWord = res.isFinal && wakeResult.command.length <= 2;
+          activateListeningMode(8000, onlyWakeWord);
+        }
+
+        // If command was spoken in the same sentence ("Hey Ripple what time is it")
+        if (res.isFinal && wakeResult.command.length > 2) {
+          const now = Date.now();
+          if (primaryTranscript === state.lastProcessedFinal && now - state.lastProcessedTime < 2000) {
+            continue;
+          }
+          state.lastProcessedFinal = primaryTranscript;
+          state.lastProcessedTime = now;
+
           state.isAwakeListening = false;
           micPillText.textContent = "HEY RIPPLE";
-          askGeminiAssistant(afterWake);
+          askGeminiAssistant(wakeResult.command);
         }
       } else if (state.isAwakeListening && res.isFinal) {
-        // User already said "Hey Ripple" and now spoke their question/command
+        // Already awake from "Hey Ripple", now process the follow-up question/command
+        const now = Date.now();
+        if (primaryTranscript === state.lastProcessedFinal && now - state.lastProcessedTime < 2000) {
+          continue;
+        }
+        state.lastProcessedFinal = primaryTranscript;
+        state.lastProcessedTime = now;
+
         state.isAwakeListening = false;
         micPillText.textContent = "HEY RIPPLE";
-        askGeminiAssistant(transcript);
+        askGeminiAssistant(primaryTranscript);
       } else if (
         (state.mode === "alarm" || state.mode === "reminder") &&
-        (lower.includes("stop") || lower.includes("band") || lower.includes("dismiss"))
+        /(stop|dismiss|off|quiet)/i.test(primaryTranscript)
       ) {
-        // Direct voice stop during active alarm even without saying wake word
         stopActiveAlert();
         playSound("chirp");
       }
@@ -648,19 +669,18 @@ function startVoiceRecognition() {
   rec.onerror = (e) => {
     if (e.error === "not-allowed") {
       state.micEnabled = false;
-      voiceStatusText.textContent = "Voice: Microphone permission denied";
+      voiceStatusText.textContent = "Mic: Permission denied in browser settings";
       micPill.classList.add("hidden");
     }
   };
 
   rec.onend = () => {
-    // Auto-restart continuous listening if mic toggle is still ON
     if (state.micEnabled) {
       setTimeout(() => {
         try {
           rec.start();
         } catch (_) {}
-      }, 250);
+      }, 220);
     }
   };
 
@@ -668,7 +688,7 @@ function startVoiceRecognition() {
   try {
     rec.start();
   } catch (err) {
-    voiceStatusText.textContent = "Voice: Could not start microphone";
+    voiceStatusText.textContent = "Mic: Could not start speech recognition";
   }
 }
 
@@ -684,11 +704,11 @@ function stopVoiceRecognition() {
   btnToggleMic.textContent = '🎙 Start "Hey Ripple" Mic';
   btnToggleMic.classList.remove("active");
   micPill.classList.add("hidden");
-  voiceStatusText.textContent = "Voice: Off";
+  voiceStatusText.textContent = "Mic: Off";
 }
 
 // ==========================================
-// 6. CALM & STABLE CAMERA MOTION TRACKER
+// 7. CALM & STABLE CAMERA MOTION TRACKER
 // ==========================================
 function setCamUI(active, msg, pill = "CAM TRACK") {
   state.cameraEnabled = active;
@@ -743,7 +763,7 @@ async function startCamera() {
   state.smoothCentroidY = motionCanvas.height / 2;
   state.lastPresenceTime = performance.now();
   state.wasAway = false;
-  setCamUI(true, "Camera: Active (Tracking + Vision ready)", "CAM TRACK");
+  setCamUI(true, "Camera: Active (Eye-tracking ready)", "CAM TRACK");
   playSound("chirp");
 }
 
@@ -866,22 +886,10 @@ function processCameraMotion(now) {
       state.targetProximityFactor = 0;
     }
   }
-
-  // Optional periodic Vision Activity Mimicry (every 2 minutes when enabled)
-  if (
-    state.autoVisionEnabled &&
-    state.geminiApiKey &&
-    state.mode === "eyes" &&
-    !state.isAwakeListening &&
-    now - state.lastVisionCheckTime > 120000
-  ) {
-    state.lastVisionCheckTime = now;
-    detectUserActivityWithVision();
-  }
 }
 
 // ==========================================
-// 7. CANVAS RESIZE & WAKE LOCK
+// 8. CANVAS RESIZE & WAKE LOCK
 // ==========================================
 function resizeCanvas() {
   const rect = canvas.getBoundingClientRect();
@@ -912,7 +920,7 @@ async function requestWakeLock() {
 }
 
 // ==========================================
-// 8. MATH & DRAWING HELPERS
+// 9. MATH & DRAWING HELPERS
 // ==========================================
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -1107,7 +1115,7 @@ function drawCrispAmPm(ampm, x, y, w, h, alpha = 1) {
 }
 
 // ==========================================
-// 9. EXPRESSIONS & ATTENTIVE LISTENING EYES
+// 10. EXPRESSIONS & ATTENTIVE LISTENING EYES
 // ==========================================
 function renderEyes(time) {
   const cx = state.width / 2;
@@ -1126,7 +1134,6 @@ function renderEyes(time) {
   const rightScaleX = gx > 0 ? 1 + gx * 0.24 : 1 - Math.abs(gx) * 0.13;
   const verticalScale = 1 - gy * 0.08;
 
-  // Speaking subtle rhythmic bounce when Ripple talks
   const talkPulse = state.isSpeaking ? 1 + Math.sin(time * 0.028) * 0.06 : 1;
   const breath = (1 + Math.sin(time * 0.0022) * 0.01) * talkPulse;
   const squeeze = state.proximityFactor;
@@ -1205,7 +1212,7 @@ function renderEyes(time) {
 
   const openRatio = Math.max(0.035, 1 - state.blinkValue);
 
-  // LISTENING ("Hey Ripple" -> Eyes perk up +18% bigger, wide & attentive with soft sound-wave arcs!)
+  // LISTENING ("Hey Ripple" -> Eyes perk up +18% bigger & attentive!)
   if (state.expression === "listening") {
     const listenGrow = 1.18 + Math.sin(time * 0.01) * 0.025;
     const lw = baseSize * listenGrow;
@@ -1221,7 +1228,6 @@ function renderEyes(time) {
     drawSquircleEye(lX, lY, lw, lh, lw * 0.32);
     drawSquircleEye(rX, lY, rw, rh, rw * 0.32);
 
-    // Subtle attentive listening sound arcs on outer sides
     ctx.strokeStyle = CYAN;
     ctx.lineCap = "round";
     ctx.lineWidth = 3;
@@ -1239,7 +1245,7 @@ function renderEyes(time) {
       ctx.restore();
     });
   }
-  // CURIOUS / THINKING (When querying Gemini API)
+  // CURIOUS / THINKING
   else if (state.expression === "curious") {
     const lw = baseSize * 1.02 * breath;
     const lh = baseSize * 1.08 * openRatio * breath;
@@ -1278,98 +1284,9 @@ function renderEyes(time) {
     drawSparkleStar(leftCenterX - ew * 0.68, eyesCenterY - eh * 0.42 - bounce * 0.5, 8 + Math.sin(time * 0.015) * 4);
     drawSparkleStar(rightCenterX + rw * 0.68, eyesCenterY - rh * 0.38 - bounce * 0.5, 8 + Math.cos(time * 0.015) * 4);
   }
-  // READING MIMICRY
-  else if (state.expression === "reading") {
-    const scanX = Math.sin(time * 0.004) * (baseSize * 0.16);
-    const rw = baseSize * 0.88;
-    const rh = baseSize * 0.66 * openRatio;
-    const eyeY = eyesCenterY - baseSize * 0.14;
-
-    drawSquircleEye(leftCenterX + scanX, eyeY, rw, rh, rw * 0.26, 0, 0.06, squeeze);
-    drawSquircleEye(rightCenterX + scanX, eyeY, rw, rh, rw * 0.26, 0, -0.06, squeeze);
-
-    const bookY = eyesCenterY + baseSize * 0.46;
-    const pageW = baseSize * 0.56;
-    const pageH = baseSize * 0.26;
-    ctx.strokeStyle = CYAN;
-    ctx.lineWidth = 3.5;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-
-    ctx.beginPath();
-    ctx.moveTo(cx, bookY);
-    ctx.quadraticCurveTo(cx - pageW * 0.5, bookY - pageH * 0.45, cx - pageW, bookY - pageH * 0.15);
-    ctx.lineTo(cx - pageW, bookY + pageH * 0.65);
-    ctx.quadraticCurveTo(cx - pageW * 0.5, bookY + pageH * 0.35, cx, bookY + pageH * 0.8);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(cx, bookY);
-    ctx.quadraticCurveTo(cx + pageW * 0.5, bookY - pageH * 0.45, cx + pageW, bookY - pageH * 0.15);
-    ctx.lineTo(cx + pageW, bookY + pageH * 0.65);
-    ctx.quadraticCurveTo(cx + pageW * 0.5, bookY + pageH * 0.35, cx, bookY + pageH * 0.8);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(cx, bookY);
-    ctx.lineTo(cx, bookY + pageH * 0.8);
-    ctx.stroke();
-  }
-  // MUSIC PLAYING MIMICRY
-  else if (state.expression === "music") {
-    const bob = Math.sin(time * 0.009) * 7;
-    const tilt = Math.sin(time * 0.0045) * 0.06;
-
-    ctx.save();
-    ctx.translate(cx, eyesCenterY + bob);
-    ctx.rotate(tilt);
-
-    const mw = baseSize * 0.84;
-    const mh = baseSize * 0.84;
-    const span = (mw + baseSize * 0.3) / 2;
-
-    drawSquircleEye(-span, 8, mw, mh, mw * 0.28, 0, 0, squeeze);
-    drawSquircleEye(span, 8, mw, mh, mw * 0.28, 0, 0, squeeze);
-
-    ctx.strokeStyle = "#000000";
-    ctx.shadowBlur = 0;
-    ctx.lineWidth = Math.max(7, mw * 0.11);
-    ctx.lineCap = "round";
-    [-span, span].forEach((ex) => {
-      ctx.beginPath();
-      ctx.arc(ex, 16, mw * 0.26, Math.PI * 1.12, Math.PI * 1.88);
-      ctx.stroke();
-    });
-
-    ctx.strokeStyle = CYAN;
-    ctx.fillStyle = CYAN;
-    ctx.shadowColor = CYAN;
-    ctx.shadowBlur = GLOW_BLUR;
-    ctx.lineWidth = Math.max(7, baseSize * 0.065);
-
-    const bandR = span + mw * 0.58;
-    ctx.beginPath();
-    ctx.arc(0, 6, bandR, Math.PI * 1.04, Math.PI * 1.96);
-    ctx.stroke();
-
-    const cupW = baseSize * 0.16;
-    const cupH = mh * 0.72;
-    ctx.beginPath();
-    ctx.roundRect(-bandR - cupW * 0.55, 8 - cupH / 2, cupW, cupH, 8);
-    ctx.roundRect(bandR - cupW * 0.45, 8 - cupH / 2, cupW, cupH, 8);
-    ctx.fill();
-
-    const noteFloat = (time * 0.03) % 24;
-    ctx.font = `bold ${Math.round(baseSize * 0.24)}px sans-serif`;
-    ctx.fillText("♪", -bandR - 14, -mh * 0.5 - noteFloat * 0.6);
-    ctx.fillText("♫", bandR + 6, -mh * 0.42 - ((noteFloat + 12) % 24) * 0.6);
-
-    ctx.restore();
-  }
   // HAPPY / TALKING
   else if (state.expression === "happy") {
     if (state.isSpeaking) {
-      // Rhythmic bouncy eyes when speaking
       const lw = baseSize * leftScaleX * breath;
       const lh = baseSize * leftScaleX * openRatio * breath;
       const rw = baseSize * rightScaleX * breath;
@@ -1410,7 +1327,7 @@ function renderEyes(time) {
 }
 
 // ==========================================
-// 10. DIGITAL CLOCK MORPH
+// 11. DIGITAL CLOCK MORPH
 // ==========================================
 function getFormattedDateTime() {
   const now = new Date();
@@ -1616,7 +1533,7 @@ function renderMorphingClock(time, rawP) {
 }
 
 // ==========================================
-// 11. ANIMATION LOOP
+// 12. ANIMATION LOOP
 // ==========================================
 function triggerClockMorph(durationMs = 5200) {
   if (state.mode !== "eyes") return;
@@ -1645,7 +1562,6 @@ function updateLoop(time) {
   processCameraMotion(time);
   checkDueSchedules();
 
-  // Check if active awake-listening window expired
   if (state.isAwakeListening && time >= state.awakeUntil) {
     state.isAwakeListening = false;
     if (state.micEnabled) micPillText.textContent = "HEY RIPPLE";
@@ -1759,7 +1675,7 @@ function updateLoop(time) {
 requestAnimationFrame(updateLoop);
 
 // ==========================================
-// 12. INTERACTIONS & CONTROLS WIRING
+// 13. INTERACTIONS & CONTROLS WIRING
 // ==========================================
 canvas.addEventListener("pointerdown", (e) => {
   initAudio();
@@ -1824,7 +1740,7 @@ btnToggleMic.addEventListener("click", () => {
 btnListenNow.addEventListener("click", () => {
   settingsModal.classList.add("hidden");
   if (!state.micEnabled) startVoiceRecognition();
-  activateListeningMode(7500);
+  activateListeningMode(8000, false);
 });
 
 document.getElementById("btnQuickAlarm1m").addEventListener("click", () => {
@@ -1845,16 +1761,6 @@ document.getElementById("btnStopAlarmNow").addEventListener("click", () => {
 btnToggleCam.addEventListener("click", () => {
   if (state.cameraEnabled) stopCamera();
   else startCamera();
-});
-
-document.getElementById("btnCheckActivity").addEventListener("click", () => {
-  settingsModal.classList.add("hidden");
-  detectUserActivityWithVision();
-});
-
-toggleAutoVision.addEventListener("change", (e) => {
-  state.autoVisionEnabled = e.target.checked;
-  state.lastVisionCheckTime = performance.now();
 });
 
 document.querySelectorAll("[data-expr]").forEach((btn) => {

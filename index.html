@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#000000" />
-  <title>Ripple - Desk Companion (Phase 3)</title>
-  <link rel="stylesheet" href="style.css?v=7" />
+  <title>Ripple - Desk Companion (English Voice Fixed)</title>
+  <link rel="stylesheet" href="style.css?v=8" />
 </head>
 <body>
   <canvas id="rippleCanvas"></canvas>
@@ -28,13 +28,12 @@
   <!-- Hidden Camera & Motion elements -->
   <video id="camVideo" autoplay playsinline muted playsinline="true" webkit-playsinline="true" style="display:none;"></video>
   <canvas id="motionCanvas" width="64" height="48" style="display:none;"></canvas>
-  <canvas id="visionCanvas" width="320" height="240" style="display:none;"></canvas>
 
   <!-- Portrait Orientation Overlay -->
   <div id="rotateOverlay" class="rotate-overlay">
     <div class="rotate-box">
       <div class="rotate-icon">📱↻</div>
-      <p>Ripple को Landscape मोड में घुमाएं</p>
+      <p>Rotate Ripple to Landscape Mode</p>
     </div>
   </div>
 
@@ -42,13 +41,13 @@
   <div id="settingsModal" class="settings-modal hidden">
     <div class="settings-card">
       <div class="settings-header">
-        <h2>Ripple Controls (Phase 3)</h2>
+        <h2>Ripple Controls (English Voice & AI)</h2>
         <button id="closeSettings" class="icon-btn" type="button">✕</button>
       </div>
 
-      <!-- 1. Gemini API & Voice Brain -->
+      <!-- 1. Gemini API & Wake-Word Mic -->
       <div class="settings-section">
-        <label class="section-label">1. Gemini API Key & Voice ("Hey Ripple")</label>
+        <label class="section-label">1. Gemini API Key & Wake-Word Mic ("Hey Ripple")</label>
         <div class="cam-box">
           <div class="api-row">
             <input type="password" id="geminiKeyInput" class="text-input" placeholder="Paste Gemini API Key (AIza...)" />
@@ -56,12 +55,16 @@
           </div>
           <div class="btn-grid-2" style="margin-top:8px;">
             <button id="btnToggleMic" class="cam-btn" type="button">🎙 Start "Hey Ripple" Mic</button>
-            <button id="btnListenNow" class="pill-btn accent" type="button">👂 Listen Now (Test)</button>
+            <button id="btnListenNow" class="pill-btn accent" type="button">👂 Wake & Listen Now</button>
           </div>
-          <p id="voiceStatusText" class="cam-status">Voice: Off (Say "Hey Ripple" after starting mic)</p>
+          <p id="voiceStatusText" class="cam-status">Mic: Off (Tap Start Mic, then say "Hey Ripple")</p>
           <div class="debug-line">
-            <span>Last Heard:</span>
+            <span>Mic Heard (Raw):</span>
             <strong id="lastHeardText">—</strong>
+          </div>
+          <div class="debug-line">
+            <span>Wake Match:</span>
+            <strong id="wakeDebugText">Waiting...</strong>
           </div>
           <div class="debug-line">
             <span>Ripple Reply:</span>
@@ -72,7 +75,7 @@
 
       <!-- 2. Active Alarms & Reminders -->
       <div class="settings-section">
-        <label class="section-label">2. Active Alarms & Reminders (Voice or Quick Add)</label>
+        <label class="section-label">2. Alarms & Reminders (Voice or Quick Add)</label>
         <div class="cam-box">
           <div class="btn-grid">
             <button id="btnQuickAlarm1m" class="pill-btn accent" type="button">+1 Min Alarm</button>
@@ -85,32 +88,25 @@
         </div>
       </div>
 
-      <!-- 3. Front Camera Tracking & Vision Mimicry -->
+      <!-- 3. Front Camera Eye-Tracking -->
       <div class="settings-section">
-        <label class="section-label">3. Front Camera Tracking & Activity Mimicry</label>
+        <label class="section-label">3. Front Camera Motion Tracking</label>
         <div class="cam-box">
-          <div class="btn-grid-2">
-            <button id="btnToggleCam" class="cam-btn" type="button">📷 Start Front Camera</button>
-            <button id="btnCheckActivity" class="pill-btn accent" type="button">👁 Check My Activity</button>
-          </div>
+          <button id="btnToggleCam" class="cam-btn" type="button">📷 Start Front Camera</button>
           <p id="camStatusText" class="cam-status">Camera: Off</p>
-          <div class="row-between" style="margin-top:6px;">
-            <span>Auto-Mimic Activity (Every 2m)</span>
-            <input type="checkbox" id="toggleAutoVision" />
-          </div>
         </div>
       </div>
 
       <!-- 4. Expressions & Direction Test -->
       <div class="settings-section">
-        <label class="section-label">4. Test Expressions & Gaze</label>
+        <label class="section-label">4. Test Expressions & Clock</label>
         <div class="btn-grid">
           <button class="pill-btn" data-expr="normal" type="button">Normal</button>
           <button class="pill-btn accent" data-expr="listening" type="button">Listening 👀</button>
           <button class="pill-btn accent" data-expr="excited" type="button">Excited ✨</button>
-          <button class="pill-btn accent" data-expr="reading" type="button">Reading 📖</button>
-          <button class="pill-btn accent" data-expr="music" type="button">Music 🎧</button>
+          <button class="pill-btn" data-expr="happy" type="button">Happy</button>
           <button class="pill-btn" data-expr="curious" type="button">Thinking ?</button>
+          <button class="pill-btn" data-expr="sleepy" type="button">Sleepy</button>
           <button id="btnMorphClock" class="pill-btn accent" type="button">Morph Clock</button>
           <button id="btnTestAlarm" class="pill-btn warn" type="button">Alarm (12s)</button>
           <button id="btnLookCenter" class="pill-btn" type="button">● Center</button>
@@ -123,6 +119,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=7"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>

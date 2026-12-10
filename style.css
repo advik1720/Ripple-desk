@@ -292,19 +292,6 @@ html, body {
   color: #ffcdd2;
 }
 
-.row-between {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12.5px;
-}
-
-.row-between input[type="checkbox"] {
-  width: 18px;
-  height: 18px;
-  accent-color: #00e5ff;
-}
-
 .schedule-list {
   list-style: none;
   margin-top: 8px;
