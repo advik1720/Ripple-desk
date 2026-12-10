@@ -1,57 +1,47 @@
 /**
- * Ripple - Phase 1 Core Engine
- * Pure Black EMO-Style Eyes, 3D Perspective Gaze, Random Blinking,
- * 12-Frame Morphing Digital Clock & Synthesized Web Audio Chirps.
+ * Ripple - Phase 1 (v2 HD Polish)
+ * Crisp HD Cyan Eyes (Reduced Glow), Ultra-Smooth Spring-Based Liquid
+ * Eye-to-Clock Morphing, Beveled 7-Segment LED Time & Date Display.
  */
 
 const canvas = document.getElementById("rippleCanvas");
 const ctx = canvas.getContext("2d");
 
-// Configuration & State
 const CYAN = "#00E5FF";
+const GLOW_BLUR = 9;
+
 const state = {
   width: 0,
   height: 0,
-  dpr: Math.min(window.devicePixelRatio || 1, 2),
+  dpr: Math.min(window.devicePixelRatio || 1, 2.5),
 
-  // Mode: 'eyes' | 'morphToClock' | 'clock' | 'morphToEyes' | 'alarm' | 'reminder'
   mode: "eyes",
-  morphProgress: 0, // 0 = full eyes, 1 = full clock
-  morphSpeed: 0.022,
+  morphProgress: 0,
+  morphStartTime: 0,
+  morphDuration: 1150,
 
-  // Expression: 'normal' | 'happy' | 'curious' | 'listening' | 'sleepy' | 'angry'
   expression: "normal",
   expressionTimer: 0,
 
-  // Gaze (Smoothly interpolated between -1 and 1)
   lookX: 0,
   lookY: 0,
   targetLookX: 0,
   targetLookY: 0,
 
-  // Blinking
-  blinkValue: 0, // 0 = open, 1 = closed
+  blinkValue: 0,
   isBlinking: false,
   blinkPhase: 0,
   nextBlinkTime: performance.now() + 4000,
 
-  // Idle Gaze & Auto Clock Timers
   nextGazeTime: performance.now() + 3000,
   nextClockTime: performance.now() + 28000,
   clockHoldTimer: null,
   alertTimeout: null,
 
-  // User Settings
   autoClock: true,
-  soundEnabled: true,
-
-  // Particle sparks for Clock AM/PM pop (Frames 8-10)
-  sparks: []
+  soundEnabled: true
 };
 
-// ==========================================
-// 1. WEB AUDIO SYNTHESIZER (EMO Chirps/Beeps)
-// ==========================================
 let audioCtx = null;
 
 function initAudio() {
@@ -85,13 +75,13 @@ function playSound(type) {
     osc.start(now);
     osc.stop(now + 0.18);
   } else if (type === "morph") {
-    osc.type = "triangle";
-    osc.frequency.setValueAtTime(420, now);
-    osc.frequency.exponentialRampToValueAtTime(760, now + 0.22);
-    gain.gain.setValueAtTime(0.05, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(380, now);
+    osc.frequency.exponentialRampToValueAtTime(840, now + 0.24);
+    gain.gain.setValueAtTime(0.045, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
     osc.start(now);
-    osc.stop(now + 0.24);
+    osc.stop(now + 0.26);
   } else if (type === "angry") {
     osc.type = "sawtooth";
     osc.frequency.setValueAtTime(240, now);
@@ -101,7 +91,6 @@ function playSound(type) {
     osc.start(now);
     osc.stop(now + 0.24);
   } else if (type === "alarm") {
-    // Double digital EMO beep-chirp
     [0, 0.18, 0.36].forEach((offset, idx) => {
       const o = audioCtx.createOscillator();
       const g = audioCtx.createGain();
@@ -117,9 +106,6 @@ function playSound(type) {
   }
 }
 
-// ==========================================
-// 2. CANVAS RESIZE & WAKE LOCK
-// ==========================================
 function resizeCanvas() {
   state.width = window.innerWidth;
   state.height = window.innerHeight;
@@ -136,26 +122,28 @@ async function requestWakeLock() {
     if ("wakeLock" in navigator) {
       wakeLock = await navigator.wakeLock.request("screen");
     }
-  } catch (err) {
-    // Fallback silent ignore if battery saver blocks wakeLock
-  }
+  } catch (err) {}
 }
 
-// ==========================================
-// 3. HELPER DRAWING FUNCTIONS
-// ==========================================
 function lerp(a, b, t) {
   return a + (b - a) * t;
 }
 
-function easeInOutCubic(t) {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+function clamp01(v) {
+  return Math.max(0, Math.min(1, v));
 }
 
-/**
- * Draws an EMO-style squircle eye with optional pinch (for Clock Morph Frames 2-4)
- */
-function drawSquircleEye(cx, cy, w, h, radius, pinch = 0, skewY = 0, topCut = 0, bottomCut = 0) {
+function easeInOutQuint(t) {
+  return t < 0.5 ? 16 * t * t * t * t * t : 1 - Math.pow(-2 * t + 2, 5) / 2;
+}
+
+function easeOutBack(t) {
+  const c1 = 1.45;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+}
+
+function drawSquircleEye(cx, cy, w, h, radius, pinch = 0, skewY = 0) {
   ctx.save();
   ctx.translate(cx, cy);
   if (skewY !== 0) {
@@ -165,43 +153,35 @@ function drawSquircleEye(cx, cy, w, h, radius, pinch = 0, skewY = 0, topCut = 0,
   const hw = w / 2;
   const hh = h / 2;
   const r = Math.min(radius, hw, hh);
-  const p = pinch * hh * 0.42; // inward pinch for morphing
+  const p = pinch * hh * 0.46;
 
   ctx.beginPath();
-  // Top edge (with optional pinch)
-  ctx.moveTo(-hw + r, -hh + topCut);
-  if (pinch > 0.01) {
-    ctx.quadraticCurveTo(0, -hh + p + topCut, hw - r, -hh + topCut);
+  ctx.moveTo(-hw + r, -hh);
+  if (pinch > 0.005) {
+    ctx.bezierCurveTo(-hw * 0.25, -hh, -hw * 0.18, -hh + p, 0, -hh + p);
+    ctx.bezierCurveTo(hw * 0.18, -hh + p, hw * 0.25, -hh, hw - r, -hh);
   } else {
-    ctx.lineTo(hw - r, -hh + topCut);
+    ctx.lineTo(hw - r, -hh);
   }
-  // Top-right corner
-  ctx.quadraticCurveTo(hw, -hh + topCut, hw, -hh + r + topCut);
-  // Right edge
-  ctx.lineTo(hw, hh - r - bottomCut);
-  // Bottom-right corner
-  ctx.quadraticCurveTo(hw, hh - bottomCut, hw - r, hh - bottomCut);
-  // Bottom edge (with optional pinch)
-  if (pinch > 0.01) {
-    ctx.quadraticCurveTo(0, hh - p - bottomCut, -hw + r, hh - bottomCut);
+  ctx.quadraticCurveTo(hw, -hh, hw, -hh + r);
+  ctx.lineTo(hw, hh - r);
+  ctx.quadraticCurveTo(hw, hh, hw - r, hh);
+
+  if (pinch > 0.005) {
+    ctx.bezierCurveTo(hw * 0.25, hh, hw * 0.18, hh - p, 0, hh - p);
+    ctx.bezierCurveTo(-hw * 0.18, hh - p, -hw * 0.25, hh, -hw + r, hh);
   } else {
-    ctx.lineTo(-hw + r, hh - bottomCut);
+    ctx.lineTo(-hw + r, hh);
   }
-  // Bottom-left corner
-  ctx.quadraticCurveTo(-hw, hh - bottomCut, -hw, hh - r - bottomCut);
-  // Left edge
-  ctx.lineTo(-hw, -hh + r + topCut);
-  // Top-left corner
-  ctx.quadraticCurveTo(-hw, -hh + topCut, -hw + r, -hh + topCut);
+  ctx.quadraticCurveTo(-hw, hh, -hw, hh - r);
+  ctx.lineTo(-hw, -hh + r);
+  ctx.quadraticCurveTo(-hw, -hh, -hw + r, -hh);
   ctx.closePath();
   ctx.fill();
   ctx.restore();
 }
 
-/**
- * Draws crisp 7-Segment LED Digit (Frames 6-12)
- */
-function drawSevenSegmentDigit(char, x, y, w, h, alpha = 1, roundness = 0.2) {
+function drawStylishSevenSegment(char, x, y, w, h, alpha = 1, showGhost = true) {
   const segMap = {
     "0": [1, 1, 1, 1, 1, 1, 0],
     "1": [0, 1, 1, 0, 0, 0, 0],
@@ -215,71 +195,85 @@ function drawSevenSegmentDigit(char, x, y, w, h, alpha = 1, roundness = 0.2) {
     "9": [1, 1, 1, 1, 0, 1, 1],
     "A": [1, 1, 1, 0, 1, 1, 1],
     "P": [1, 1, 0, 0, 1, 1, 1],
-    "M": [1, 1, 1, 0, 1, 1, 0] // Stylized M for compact 7-seg look
+    "M": [1, 1, 1, 0, 1, 1, 0]
   };
 
-  const active = segMap[char];
-  if (!active) return;
-
+  const active = segMap[char] || [0, 0, 0, 0, 0, 0, 0];
   ctx.save();
-  ctx.globalAlpha = alpha;
-  const t = Math.max(4, w * 0.17); // segment thickness
-  const gap = t * 0.28;
+
+  const t = Math.max(4, w * 0.155);
+  const gap = t * 0.42;
   const halfH = h / 2;
+  const bevel = t * 0.48;
 
-  function drawHSeg(sx, sy, sw) {
+  function drawHexH(sx, sy, sw) {
+    const x1 = sx + gap;
+    const x2 = sx + sw - gap;
+    const ht = t / 2;
     ctx.beginPath();
-    ctx.roundRect(sx + gap, sy - t / 2, sw - gap * 2, t, t * roundness);
+    ctx.moveTo(x1, sy);
+    ctx.lineTo(x1 + bevel, sy - ht);
+    ctx.lineTo(x2 - bevel, sy - ht);
+    ctx.lineTo(x2, sy);
+    ctx.lineTo(x2 - bevel, sy + ht);
+    ctx.lineTo(x1 + bevel, sy + ht);
+    ctx.closePath();
     ctx.fill();
   }
 
-  function drawVSeg(sx, sy, sh) {
+  function drawHexV(sx, sy, sh) {
+    const y1 = sy + gap;
+    const y2 = sy + sh - gap;
+    const ht = t / 2;
     ctx.beginPath();
-    ctx.roundRect(sx - t / 2, sy + gap, t, sh - gap * 2, t * roundness);
+    ctx.moveTo(sx, y1);
+    ctx.lineTo(sx + ht, y1 + bevel);
+    ctx.lineTo(sx + ht, y2 - bevel);
+    ctx.lineTo(sx, y2);
+    ctx.lineTo(sx - ht, y2 - bevel);
+    ctx.lineTo(sx - ht, y1 + bevel);
+    ctx.closePath();
     ctx.fill();
   }
 
-  // Top (a)
-  if (active[0]) drawHSeg(x, y, w);
-  // Top-Right (b)
-  if (active[1]) drawVSeg(x + w, y, halfH);
-  // Bottom-Right (c)
-  if (active[2]) drawVSeg(x + w, y + halfH, halfH);
-  // Bottom (d)
-  if (active[3]) drawHSeg(x, y + h, w);
-  // Bottom-Left (e)
-  if (active[4]) drawVSeg(x, y + halfH, halfH);
-  // Top-Left (f)
-  if (active[5]) drawVSeg(x, y, halfH);
-  // Middle (g)
-  if (active[6]) drawHSeg(x, y + halfH, w);
+  const renderPass = (isGhost) => {
+    if (isGhost) {
+      ctx.globalAlpha = alpha * 0.08;
+      ctx.shadowBlur = 0;
+    } else {
+      ctx.globalAlpha = alpha;
+      ctx.shadowBlur = GLOW_BLUR;
+    }
+
+    if (isGhost ? !active[0] : active[0]) drawHexH(x, y, w);
+    if (isGhost ? !active[1] : active[1]) drawHexV(x + w, y, halfH);
+    if (isGhost ? !active[2] : active[2]) drawHexV(x + w, y + halfH, halfH);
+    if (isGhost ? !active[3] : active[3]) drawHexH(x, y + h, w);
+    if (isGhost ? !active[4] : active[4]) drawHexV(x, y + halfH, halfH);
+    if (isGhost ? !active[5] : active[5]) drawHexV(x, y, halfH);
+    if (isGhost ? !active[6] : active[6]) drawHexH(x, y + halfH, w);
+  };
+
+  if (showGhost) renderPass(true);
+  renderPass(false);
 
   ctx.restore();
 }
 
-// ==========================================
-// 4. EXPRESSIONS & EMO PERSPECTIVE RENDERER
-// ==========================================
 function renderEyes(time) {
   const cx = state.width / 2;
   const cy = state.height / 2;
 
-  // Base eye size proportional to landscape screen height
   const baseSize = Math.min(state.height * 0.44, state.width * 0.24, 195);
   const baseGap = baseSize * 0.34;
 
-  // Gaze offset & 3D Perspective scaling (matches 20954.jpg & 20955.jpg)
   const offsetX = state.lookX * (baseSize * 0.48);
   const offsetY = state.lookY * (baseSize * 0.26);
 
-  // When looking left (lookX < 0), left eye gets larger & right eye smaller
   const leftScale = 1 - state.lookX * 0.16;
   const rightScale = 1 + state.lookX * 0.16;
+  const breath = 1 + Math.sin(time * 0.0022) * 0.012;
 
-  // Breathing subtle scale
-  const breath = 1 + Math.sin(time * 0.0022) * 0.015;
-
-  // Alarm Shake
   let shakeX = 0;
   let shakeY = 0;
   if (state.mode === "alarm" || state.mode === "reminder") {
@@ -294,16 +288,14 @@ function renderEyes(time) {
   ctx.save();
   ctx.fillStyle = CYAN;
   ctx.shadowColor = CYAN;
-  ctx.shadowBlur = 24;
+  ctx.shadowBlur = GLOW_BLUR;
 
-  // Special Mode: ALARM (Matches 20953.png)
   if (state.mode === "alarm") {
     const aw = baseSize * 0.92;
     const ah = baseSize * 1.18;
     drawSquircleEye(leftCenterX, eyesCenterY, aw, ah, ah * 0.48);
     drawSquircleEye(rightCenterX, eyesCenterY, aw, ah, ah * 0.48);
 
-    // Exclamation marks & vibration arcs
     ctx.font = `bold ${Math.round(baseSize * 0.36)}px sans-serif`;
     ctx.textAlign = "center";
     ctx.save();
@@ -318,7 +310,6 @@ function renderEyes(time) {
     ctx.fillText("!", 0, 0);
     ctx.restore();
 
-    // Vibration arcs
     ctx.strokeStyle = CYAN;
     ctx.lineWidth = 3;
     ctx.beginPath();
@@ -332,14 +323,12 @@ function renderEyes(time) {
     return;
   }
 
-  // Special Mode: REMINDER (Matches 20953.png with Bell Icon above eyes)
   if (state.mode === "reminder") {
     const rw = baseSize * 0.95;
     const rh = baseSize * 0.95;
     drawSquircleEye(leftCenterX, eyesCenterY + 18, rw, rh, rw * 0.28);
     drawSquircleEye(rightCenterX, eyesCenterY + 18, rw, rh, rw * 0.28);
 
-    // Bouncing Bell Icon on Top
     const bellY = eyesCenterY - rh * 0.72 + Math.sin(time * 0.02) * 5;
     const bellR = baseSize * 0.16;
     ctx.beginPath();
@@ -356,12 +345,9 @@ function renderEyes(time) {
     return;
   }
 
-  // Blink height multiplier
   const openRatio = Math.max(0.04, 1 - state.blinkValue);
 
-  // Expression Variations
   if (state.expression === "happy") {
-    // Happy curved arches (Matches 20945.png row 2 col 2)
     ctx.lineWidth = Math.max(10, baseSize * 0.11);
     ctx.lineCap = "round";
     ctx.strokeStyle = CYAN;
@@ -372,7 +358,6 @@ function renderEyes(time) {
       ctx.stroke();
     });
   } else if (state.expression === "listening") {
-    // Half-moon listening eyes + side sound waves (Matches 20953.png)
     [leftCenterX, rightCenterX].forEach((ex, i) => {
       const sc = (i === 0 ? leftScale : rightScale) * 1.06;
       const r = baseSize * 0.46 * sc;
@@ -382,26 +367,22 @@ function renderEyes(time) {
       ctx.fill();
     });
 
-    // Animated Sound Wave Bars on Left & Right
     ctx.strokeStyle = CYAN;
     ctx.lineCap = "round";
     ctx.lineWidth = 3.5;
     [1, 2, 3].forEach((bar) => {
       const waveH = (12 + Math.sin(time * 0.015 + bar) * 10) * (1 - bar * 0.15);
       const dist = baseSize * 0.65 + bar * 12;
-      // Left wave
       ctx.beginPath();
       ctx.moveTo(leftCenterX - dist, eyesCenterY - waveH);
       ctx.lineTo(leftCenterX - dist, eyesCenterY + waveH);
       ctx.stroke();
-      // Right wave
       ctx.beginPath();
       ctx.moveTo(rightCenterX + dist, eyesCenterY - waveH);
       ctx.lineTo(rightCenterX + dist, eyesCenterY + waveH);
       ctx.stroke();
     });
   } else if (state.expression === "curious") {
-    // One eye bigger, tilted brow + '?' mark (Matches 20953.png)
     const lw = baseSize * 0.98 * breath;
     const lh = baseSize * 1.04 * openRatio * breath;
     const rw = baseSize * 0.86 * breath;
@@ -413,22 +394,20 @@ function renderEyes(time) {
     ctx.font = `bold ${Math.round(baseSize * 0.34)}px sans-serif`;
     ctx.fillText("?", rightCenterX + rw * 0.58, eyesCenterY - rh * 0.62);
   } else if (state.expression === "sleepy") {
-    // Half-closed relaxed lids (Matches 20945.png row 1 col 1)
     const w = baseSize * 1.02;
     const h = baseSize * 0.32 * openRatio;
     drawSquircleEye(leftCenterX, eyesCenterY + 10, w * leftScale, h, h * 0.35);
     drawSquircleEye(rightCenterX, eyesCenterY + 10, w * rightScale, h, h * 0.35);
   } else if (state.expression === "angry") {
-    // Slanted narrowed eyes + red anger mark (Matches 20945.png row 2 col 1 & row 3 col 3)
     const w = baseSize * 0.98;
     const h = baseSize * 0.42 * openRatio;
     drawSquircleEye(leftCenterX, eyesCenterY, w * leftScale, h, h * 0.3, 0, 0.14);
     drawSquircleEye(rightCenterX, eyesCenterY, w * rightScale, h, h * 0.3, 0, -0.14);
 
-    // Small red anger vein icon
     ctx.save();
     ctx.strokeStyle = "#FF5252";
     ctx.shadowColor = "#FF5252";
+    ctx.shadowBlur = 6;
     ctx.lineWidth = 3;
     const ax = rightCenterX + w * 0.42;
     const ay = eyesCenterY - baseSize * 0.38;
@@ -446,7 +425,6 @@ function renderEyes(time) {
     ctx.stroke();
     ctx.restore();
   } else {
-    // NORMAL IDLE EMO EYES (with 3D perspective & natural blink)
     const lw = baseSize * leftScale * breath;
     const lh = baseSize * leftScale * openRatio * breath;
     const rw = baseSize * rightScale * breath;
@@ -459,170 +437,207 @@ function renderEyes(time) {
   ctx.restore();
 }
 
-// ==========================================
-// 5. 12-FRAME EYE-TO-CLOCK MORPH RENDERER
-// ==========================================
-function getFormattedTime() {
+function getFormattedDateTime() {
   const now = new Date();
   let hours = now.getHours();
   const minutes = now.getMinutes();
+  const seconds = now.getSeconds();
   const ampm = hours >= 12 ? "PM" : "AM";
   hours = hours % 12;
-  hours = hours ? hours : 12; // 12-hour format
+  hours = hours ? hours : 12;
+
   const hh = String(hours).padStart(2, "0");
   const mm = String(minutes).padStart(2, "0");
-  return { hh, mm, ampm, colonVisible: now.getMilliseconds() < 550 };
+  const ss = String(seconds).padStart(2, "0");
+
+  const days = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+  const months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+  const dateStr = `${days[now.getDay()]} • ${String(now.getDate()).padStart(2, "0")} ${months[now.getMonth()]}`;
+
+  return { hh, mm, ss, ampm, dateStr, colonVisible: now.getMilliseconds() < 550 };
 }
 
-function renderMorphingClock(time, p) {
+function renderMorphingClock(time, rawP) {
   const cx = state.width / 2;
   const cy = state.height / 2;
+
   const baseSize = Math.min(state.height * 0.44, state.width * 0.24, 195);
   const baseGap = baseSize * 0.34;
 
-  // Target Clock Dimensions
-  const digitW = Math.min(state.width * 0.115, state.height * 0.24, 96);
-  const digitH = digitW * 1.72;
-  const digitGap = digitW * 0.26;
-  const colonW = digitW * 0.38;
+  const digitW = Math.min(state.width * 0.11, state.height * 0.24, 92);
+  const digitH = digitW * 1.76;
+  const digitGap = digitW * 0.28;
+  const colonW = digitW * 0.42;
 
-  const totalClockW = digitW * 4 + digitGap * 2 + colonW;
-  const startX = cx - totalClockW / 2 - digitW * 0.22; // slight left shift to balance AM/PM
-  const startY = cy - digitH / 2;
+  const totalMainW = digitW * 4 + digitGap * 2 + colonW;
+  const startX = cx - totalMainW / 2 - digitW * 0.25;
+  const startY = cy - digitH / 2 - 8;
 
-  const { hh, mm, ampm, colonVisible } = getFormattedTime();
+  const { hh, mm, ss, ampm, dateStr, colonVisible } = getFormattedDateTime();
+
+  const gazeReturn = 1 - clamp01(rawP / 0.25);
+  const curLookX = state.lookX * gazeReturn;
+  const curLookY = state.lookY * gazeReturn;
+  const eyeLeftX = cx - (baseSize / 2 + baseGap / 2) + curLookX * (baseSize * 0.48);
+  const eyeRightX = cx + (baseSize / 2 + baseGap / 2) + curLookX * (baseSize * 0.48);
+  const eyeY = cy + curLookY * (baseSize * 0.26);
+
+  const digitX = [
+    startX,
+    startX + digitW + digitGap,
+    startX + digitW * 2 + digitGap + colonW,
+    startX + digitW * 3 + digitGap * 2 + colonW
+  ];
+  const targetCentersX = digitX.map((x) => x + digitW / 2);
 
   ctx.save();
   ctx.fillStyle = CYAN;
   ctx.shadowColor = CYAN;
-  ctx.shadowBlur = 22;
+  ctx.shadowBlur = GLOW_BLUR;
 
-  // STAGE A (Frames 1–4: p from 0.0 to 0.38) -> Eyes pinch & stretch horizontally
-  if (p < 0.38) {
-    const t = easeInOutCubic(p / 0.38);
-    const stretchW = lerp(baseSize, digitW * 2 + digitGap, t);
-    const stretchH = lerp(baseSize, digitH * 0.85, t);
-    const gap = lerp(baseGap, colonW + digitGap * 0.5, t);
-    const pinch = Math.sin(t * Math.PI) * 0.95; // maximum pinch at midpoint
+  if (rawP < 0.42) {
+    const t = easeInOutQuint(rawP / 0.42);
+    const stretchW = lerp(baseSize, digitW * 2 + digitGap * 0.9, t);
+    const stretchH = lerp(baseSize, digitH * 0.96, t);
+    const pinch = Math.sin(t * Math.PI) * 1.05;
 
-    const leftX = cx - stretchW / 2 - gap / 2;
-    const rightX = cx + stretchW / 2 + gap / 2;
+    const leftPairCenter = lerp(eyeLeftX, (targetCentersX[0] + targetCentersX[1]) / 2, t);
+    const rightPairCenter = lerp(eyeRightX, (targetCentersX[2] + targetCentersX[3]) / 2, t);
+    const curY = lerp(eyeY, cy - 8, t);
 
-    drawSquircleEye(leftX, cy, stretchW, stretchH, stretchH * 0.28, pinch);
-    drawSquircleEye(rightX, cy, stretchW, stretchH, stretchH * 0.28, pinch);
+    if (t < 0.62) {
+      drawSquircleEye(leftPairCenter, curY, stretchW, stretchH, stretchH * 0.28, pinch);
+      drawSquircleEye(rightPairCenter, curY, stretchW, stretchH, stretchH * 0.28, pinch);
+    } else {
+      const splitT = easeInOutQuint((t - 0.62) / 0.38);
+      const capW = lerp(stretchW * 0.48, digitW * 0.96, splitT);
+      const capH = lerp(stretchH, digitH * 0.98, splitT);
 
-    // Subtle outer energy arcs (Frame 2-4 effect)
-    ctx.strokeStyle = CYAN;
-    ctx.lineWidth = 2.5;
-    ctx.globalAlpha = Math.sin(t * Math.PI) * 0.75;
-    ctx.strokeRect(leftX - stretchW * 0.54, cy - stretchH * 0.54, stretchW * 1.08, stretchH * 1.08);
-    ctx.strokeRect(rightX - stretchW * 0.54, cy - stretchH * 0.54, stretchW * 1.08, stretchH * 1.08);
-  }
-  // STAGE B (Frames 5–6: p from 0.38 to 0.65) -> Split into 4 rounded blobs morphing to 7-segment
-  else if (p < 0.65) {
-    const t = easeInOutCubic((p - 0.38) / 0.27);
-    const positions = [
-      startX,
-      startX + digitW + digitGap,
-      startX + digitW * 2 + digitGap + colonW,
-      startX + digitW * 3 + digitGap * 2 + colonW
-    ];
-    const chars = [hh[0], hh[1], mm[0], mm[1]];
+      const c0 = lerp(leftPairCenter - stretchW * 0.24, targetCentersX[0], splitT);
+      const c1 = lerp(leftPairCenter + stretchW * 0.24, targetCentersX[1], splitT);
+      const c2 = lerp(rightPairCenter - stretchW * 0.24, targetCentersX[2], splitT);
+      const c3 = lerp(rightPairCenter + stretchW * 0.24, targetCentersX[3], splitT);
 
-    // Fade out rounded blobs while fading in 7-segment digits
-    ctx.save();
-    ctx.globalAlpha = 1 - t;
-    positions.forEach((px) => {
-      drawSquircleEye(px + digitW / 2, cy, digitW * 0.94, digitH * 0.92, digitW * 0.42);
-    });
-    ctx.restore();
-
-    positions.forEach((px, idx) => {
-      drawSevenSegmentDigit(chars[idx], px, startY, digitW, digitH, t, lerp(0.5, 0.18, t));
-    });
-
-    // Colon dots appearing
-    ctx.globalAlpha = t;
-    const colonX = startX + digitW * 2 + digitGap + colonW / 2;
-    const dotR = Math.max(4, digitW * 0.08);
-    ctx.beginPath();
-    ctx.arc(colonX, cy - digitH * 0.2, dotR, 0, Math.PI * 2);
-    ctx.arc(colonX, cy + digitH * 0.2, dotR, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  // STAGE C (Frames 7–12: p from 0.65 to 1.0) -> Full 7-Segment Time + Spark + AM/PM Pop
-  else {
-    const t = Math.min(1, (p - 0.65) / 0.35);
-    const positions = [
-      startX,
-      startX + digitW + digitGap,
-      startX + digitW * 2 + digitGap + colonW,
-      startX + digitW * 3 + digitGap * 2 + colonW
-    ];
-    const chars = [hh[0], hh[1], mm[0], mm[1]];
-
-    positions.forEach((px, idx) => {
-      drawSevenSegmentDigit(chars[idx], px, startY, digitW, digitH, 1, 0.18);
-    });
-
-    // Blinking Colon when fully settled
-    const showColon = p < 0.98 ? true : colonVisible;
-    if (showColon) {
-      const colonX = startX + digitW * 2 + digitGap + colonW / 2;
-      const dotR = Math.max(4, digitW * 0.08);
-      ctx.beginPath();
-      ctx.arc(colonX, cy - digitH * 0.2, dotR, 0, Math.PI * 2);
-      ctx.arc(colonX, cy + digitH * 0.2, dotR, 0, Math.PI * 2);
-      ctx.fill();
+      [c0, c1, c2, c3].forEach((px) => {
+        drawSquircleEye(px, curY, capW, capH, capW * 0.38, 0);
+      });
     }
+  } else {
+    const t = clamp01((rawP - 0.42) / 0.58);
+    const morphT = easeInOutQuint(clamp01(t / 0.55));
+    const chars = [hh[0], hh[1], mm[0], mm[1]];
 
-    // AM / PM Small 7-Segment Pop (Frames 8-12)
-    const ampmW = digitW * 0.38;
-    const ampmH = digitH * 0.36;
-    const ampmX = positions[3] + digitW + digitGap * 0.9;
-    const ampmY = startY + digitH - ampmH;
-
-    // Spark particles burst around Frame 8 (t between 0.15 and 0.65)
-    if (t > 0.15 && t < 0.7) {
-      const sparkProgress = (t - 0.15) / 0.55;
+    if (morphT < 0.99) {
       ctx.save();
-      ctx.globalAlpha = 1 - sparkProgress;
-      for (let i = 0; i < 8; i++) {
-        const angle = (i / 8) * Math.PI * 2;
-        const dist = 10 + sparkProgress * 28;
-        const sx = ampmX + ampmW + Math.cos(angle) * dist;
-        const sy = ampmY + ampmH / 2 + Math.sin(angle) * dist;
-        ctx.beginPath();
-        ctx.arc(sx, sy, 2.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
+      ctx.globalAlpha = (1 - morphT) * 0.85;
+      targetCentersX.forEach((px) => {
+        drawSquircleEye(px, cy - 8, digitW * 0.96, digitH * 0.98, digitW * 0.38);
+      });
       ctx.restore();
     }
 
-    const ampmAlpha = Math.max(0, Math.min(1, (t - 0.25) / 0.5));
-    if (ampmAlpha > 0) {
-      drawSevenSegmentDigit(ampm[0], ampmX, ampmY, ampmW, ampmH, ampmAlpha, 0.2);
-      drawSevenSegmentDigit(ampm[1], ampmX + ampmW * 1.28, ampmY, ampmW, ampmH, ampmAlpha, 0.2);
+    digitX.forEach((px, idx) => {
+      drawStylishSevenSegment(chars[idx], px, startY, digitW, digitH, morphT, morphT > 0.7);
+    });
+
+    const colonT = easeOutBack(clamp01((t - 0.2) / 0.45));
+    if (colonT > 0.01) {
+      const showColon = rawP < 0.98 ? true : colonVisible;
+      if (showColon) {
+        const colonX = startX + digitW * 2 + digitGap + colonW / 2;
+        const r = Math.max(4, digitW * 0.075) * colonT;
+        ctx.save();
+        ctx.globalAlpha = clamp01(colonT);
+        [cy - 8 - digitH * 0.21, cy - 8 + digitH * 0.21].forEach((dy) => {
+          ctx.beginPath();
+          ctx.moveTo(colonX, dy - r);
+          ctx.lineTo(colonX + r, dy);
+          ctx.lineTo(colonX, dy + r);
+          ctx.lineTo(colonX - r, dy);
+          ctx.closePath();
+          ctx.fill();
+        });
+        ctx.restore();
+      }
+    }
+
+    const sideT = clamp01((t - 0.35) / 0.55);
+    const sideEase = easeOutBack(sideT);
+    if (sideT > 0.01) {
+      const ampmW = digitW * 0.34;
+      const ampmH = digitH * 0.32;
+      const sideX = digitX[3] + digitW + digitGap * 0.95;
+      const topY = startY + 2;
+      const botY = startY + digitH - ampmH;
+
+      if (sideT > 0.05 && sideT < 0.65) {
+        const sp = (sideT - 0.05) / 0.6;
+        ctx.save();
+        ctx.globalAlpha = (1 - sp) * 0.85;
+        for (let i = 0; i < 6; i++) {
+          const ang = (i / 6) * Math.PI * 2;
+          const dist = 6 + sp * 22;
+          ctx.beginPath();
+          ctx.arc(sideX + ampmW + Math.cos(ang) * dist, topY + ampmH / 2 + Math.sin(ang) * dist, 2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      const popScale = lerp(0.75, 1, sideEase);
+      ctx.save();
+      ctx.translate(sideX, topY);
+      ctx.scale(popScale, popScale);
+      drawStylishSevenSegment(ampm[0], 0, 0, ampmW, ampmH, sideT, false);
+      drawStylishSevenSegment(ampm[1], ampmW * 1.32, 0, ampmW, ampmH, sideT, false);
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(sideX, botY);
+      ctx.scale(popScale, popScale);
+      drawStylishSevenSegment(ss[0], 0, 0, ampmW, ampmH, sideT * 0.78, false);
+      drawStylishSevenSegment(ss[1], ampmW * 1.32, 0, ampmW, ampmH, sideT * 0.78, false);
+      ctx.restore();
+    }
+
+    const footerT = clamp01((t - 0.5) / 0.5);
+    if (footerT > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = footerT * 0.78;
+      const lineY = startY + digitH + 22;
+      const lineW = totalMainW * 0.55 * easeInOutQuint(footerT);
+
+      ctx.strokeStyle = CYAN;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx - lineW / 2, lineY);
+      ctx.lineTo(cx + lineW / 2, lineY);
+      ctx.stroke();
+
+      ctx.font = `600 ${Math.max(12, Math.round(digitW * 0.17))}px "Courier New", monospace`;
+      ctx.textAlign = "center";
+      ctx.letterSpacing = "3px";
+      ctx.fillText(dateStr, cx, lineY + 22);
+      ctx.restore();
     }
   }
 
   ctx.restore();
 }
 
-// ==========================================
-// 6. MAIN ANIMATION & BEHAVIOR LOOP
-// ==========================================
-function triggerClockMorph(durationMs = 5000) {
+function triggerClockMorph(durationMs = 5200) {
   if (state.mode !== "eyes") return;
   clearTimeout(state.clockHoldTimer);
   state.mode = "morphToClock";
+  state.morphStartTime = performance.now();
   playSound("morph");
 
   state.clockHoldTimer = setTimeout(() => {
     if (state.mode === "clock" || state.mode === "morphToClock") {
       state.mode = "morphToEyes";
+      state.morphStartTime = performance.now();
     }
-  }, durationMs + 750);
+  }, durationMs + state.morphDuration);
 }
 
 function triggerTemporaryExpression(expr, durationMs = 2600) {
@@ -633,7 +648,7 @@ function triggerTemporaryExpression(expr, durationMs = 2600) {
 function triggerAlert(type, durationMs = 4500) {
   clearTimeout(state.alertTimeout);
   state.morphProgress = 0;
-  state.mode = type; // 'alarm' or 'reminder'
+  state.mode = type;
   playSound("alarm");
 
   state.alertTimeout = setTimeout(() => {
@@ -643,17 +658,15 @@ function triggerAlert(type, durationMs = 4500) {
 }
 
 function updateLoop(time) {
-  // Clear pure black canvas
   ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, state.width, state.height);
 
-  // 1. Natural Random Blinking (every 6-13 seconds)
   if (!state.isBlinking && time >= state.nextBlinkTime && state.mode === "eyes") {
     state.isBlinking = true;
     state.blinkPhase = 0;
   }
   if (state.isBlinking) {
-    state.blinkPhase += 0.16;
+    state.blinkPhase += 0.17;
     state.blinkValue = Math.sin(state.blinkPhase);
     if (state.blinkPhase >= Math.PI) {
       state.isBlinking = false;
@@ -662,7 +675,6 @@ function updateLoop(time) {
     }
   }
 
-  // 2. Idle Curious Gaze Movement (when no camera/touch override)
   if (time >= state.nextGazeTime && state.mode === "eyes") {
     const r = Math.random();
     if (r < 0.45) {
@@ -675,25 +687,22 @@ function updateLoop(time) {
     state.nextGazeTime = time + 2800 + Math.random() * 4200;
   }
 
-  // Smooth Gaze Interpolation
-  state.lookX = lerp(state.lookX, state.targetLookX, 0.08);
-  state.lookY = lerp(state.lookY, state.targetLookY, 0.08);
+  state.lookX = lerp(state.lookX, state.targetLookX, 0.085);
+  state.lookY = lerp(state.lookY, state.targetLookY, 0.085);
 
-  // 3. Reset temporary expressions
   if (state.expression !== "normal" && state.expressionTimer > 0 && time >= state.expressionTimer) {
     state.expression = "normal";
     state.expressionTimer = 0;
   }
 
-  // 4. Auto Clock Morph Schedule
   if (state.autoClock && state.mode === "eyes" && time >= state.nextClockTime) {
-    triggerClockMorph(4800);
+    triggerClockMorph(5000);
     state.nextClockTime = time + 32000 + Math.random() * 12000;
   }
 
-  // 5. Handle Morphing State Transitions
   if (state.mode === "morphToClock") {
-    state.morphProgress = Math.min(1, state.morphProgress + state.morphSpeed);
+    const elapsed = time - state.morphStartTime;
+    state.morphProgress = clamp01(elapsed / state.morphDuration);
     if (state.morphProgress >= 1) {
       state.mode = "clock";
     }
@@ -701,7 +710,8 @@ function updateLoop(time) {
   } else if (state.mode === "clock") {
     renderMorphingClock(time, 1);
   } else if (state.mode === "morphToEyes") {
-    state.morphProgress = Math.max(0, state.morphProgress - state.morphSpeed);
+    const elapsed = time - state.morphStartTime;
+    state.morphProgress = clamp01(1 - elapsed / state.morphDuration);
     if (state.morphProgress <= 0) {
       state.mode = "eyes";
       state.nextClockTime = time + 32000;
@@ -716,14 +726,10 @@ function updateLoop(time) {
 
 requestAnimationFrame(updateLoop);
 
-// ==========================================
-// 7. INTERACTIONS & HIDDEN SETTINGS UI
-// ==========================================
 canvas.addEventListener("click", (e) => {
   initAudio();
   requestWakeLock();
 
-  // If alarm/reminder active, dismiss on tap
   if (state.mode === "alarm" || state.mode === "reminder") {
     clearTimeout(state.alertTimeout);
     state.mode = "eyes";
@@ -732,21 +738,19 @@ canvas.addEventListener("click", (e) => {
     return;
   }
 
-  // If currently showing clock, morph back to eyes
   if (state.mode === "clock") {
     clearTimeout(state.clockHoldTimer);
     state.mode = "morphToEyes";
+    state.morphStartTime = performance.now();
     return;
   }
 
-  // Look where tapped, and react with happy/annoyed expression
   const normX = ((e.clientX / state.width) - 0.5) * 2;
   const normY = ((e.clientY / state.height) - 0.5) * 2;
   state.targetLookX = Math.max(-1, Math.min(1, normX));
   state.targetLookY = Math.max(-1, Math.min(1, normY));
 
   if (Math.abs(normX) < 0.35 && Math.abs(normY) < 0.35) {
-    // Tapped directly on eyes -> cute annoyed or happy reaction
     if (Math.random() < 0.35) {
       triggerTemporaryExpression("angry", 2200);
       playSound("angry");
@@ -760,7 +764,6 @@ canvas.addEventListener("click", (e) => {
   }
 });
 
-// Double-tap top-left invisible corner to open Settings
 let lastCornerTap = 0;
 const secretCorner = document.getElementById("secretCorner");
 const settingsModal = document.getElementById("settingsModal");
@@ -777,13 +780,12 @@ document.getElementById("closeSettings").addEventListener("click", () => {
   settingsModal.classList.add("hidden");
 });
 
-// Expression Test Buttons
 document.querySelectorAll("[data-expr]").forEach((btn) => {
   btn.addEventListener("click", () => {
     state.mode = "eyes";
     state.morphProgress = 0;
     state.expression = btn.getAttribute("data-expr");
-    state.expressionTimer = 0; // hold until changed in test mode
+    state.expressionTimer = 0;
     playSound("chirp");
     settingsModal.classList.add("hidden");
   });
@@ -792,7 +794,7 @@ document.querySelectorAll("[data-expr]").forEach((btn) => {
 document.getElementById("btnMorphClock").addEventListener("click", () => {
   settingsModal.classList.add("hidden");
   state.mode = "eyes";
-  triggerClockMorph(5000);
+  triggerClockMorph(5200);
 });
 
 document.getElementById("btnTestAlarm").addEventListener("click", () => {

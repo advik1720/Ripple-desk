@@ -22,7 +22,6 @@ html, body {
   background-color: #000000;
 }
 
-/* Portrait Warning Overlay */
 .rotate-overlay {
   display: none;
   position: fixed;
@@ -59,7 +58,6 @@ html, body {
   letter-spacing: 0.4px;
 }
 
-/* Invisible Double-Tap Zone in Top-Left Corner */
 #secretCorner {
   position: fixed;
   top: 0;
@@ -70,7 +68,6 @@ html, body {
   background: transparent;
 }
 
-/* Frosted Glass Hidden Settings Modal */
 .settings-modal {
   position: fixed;
   inset: 0;
